@@ -25,12 +25,13 @@ BOOTSEL while plugging in
 
 The simulator maps keys to the board's buttons (see `simulator/src/main.rs`).
 
-| Board       | Simulator      | Does (demo)                                  |
-| ----------- | -------------- | -------------------------------------------- |
-| A / B       | `A` / `B`      | previous / next demo scene                   |
-| C           | `C`            | short: message; hold: bar fills, long press  |
-| D           | `D`            | –                                            |
-| BRIGHT+ / − | Up / Down      | brightness (hold to ramp)                    |
-| SLEEP, VOL± | `S`, `+` / `-` | – (events only, logged)                      |
+| Board       | Simulator      | Does                                              |
+| ----------- | -------------- | ------------------------------------------------- |
+| A / B       | `A` / `B`      | previous / next app (Status, Life)                |
+| C           | `C`            | app action; hold for the menu (a stub for now)    |
+| D           | `D`            | app action; closes the menu                       |
+| SLEEP       | `S`            | for now: sends a test notification (C dismisses)  |
+| BRIGHT+ / − | Up / Down      | brightness (hold to ramp)                         |
+| VOL±        | `+` / `-`      | – (events only, logged)                           |
 
 See `PLAN.md` for where this is going.

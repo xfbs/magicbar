@@ -1,26 +1,12 @@
-//! What magicbar shows, and how it is drawn onto the 53×11 matrix.
-//!
-//! A [`Scene`] is a row of coloured [`Slot`]s (one per thing being watched),
-//! optionally interrupted by a scrolling [`Scene::show_message`]. It draws onto any
-//! `embedded-graphics` target, so the same code runs on the board and in the simulator.
+//! A row of coloured [`Slot`]s (one per thing being watched), with animations.
 //!
 //! Time is passed in as milliseconds since boot; the scene keeps no clock of its own.
 
 use crate::{HEIGHT, Rgb888, WIDTH};
-use embedded_graphics::{
-    mono_font::{MonoTextStyle, ascii::FONT_6X10},
-    prelude::*,
-    primitives::Rectangle,
-    text::{Baseline, Text},
-};
+use embedded_graphics::{prelude::*, primitives::Rectangle};
 
 /// Most slots a scene holds.
 pub const MAX_SLOTS: usize = 16;
-/// Longest message, in bytes; longer text is cut off.
-pub const MAX_TEXT: usize = 128;
-
-/// Scroll speed of messages, in pixels per second.
-const SCROLL_PX_PER_S: u64 = 25;
 /// Empty columns between slots.
 const SLOT_GAP: usize = 1;
 
@@ -72,20 +58,10 @@ impl Slot {
     }
 }
 
-/// A message scrolling across the whole display.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Message {
-    text: heapless::String<MAX_TEXT>,
-    color: Rgb888,
-    /// When it started scrolling; set on the first frame drawn.
-    started_ms: Option<u64>,
-}
-
-/// Everything on the display.
+/// Slots side by side, sharing the display width.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scene {
     slots: heapless::Vec<Slot, MAX_SLOTS>,
-    message: Option<Message>,
 }
 
 impl Scene {
@@ -93,7 +69,6 @@ impl Scene {
     pub const fn new() -> Self {
         Self {
             slots: heapless::Vec::new(),
-            message: None,
         }
     }
 
@@ -110,47 +85,12 @@ impl Scene {
         }
     }
 
-    /// Scroll `text` across the display once, replacing any message already showing.
-    /// Text past [`MAX_TEXT`] bytes is cut off.
-    pub fn show_message(&mut self, text: &str, color: Rgb888) {
-        let mut stored = heapless::String::new();
-        for c in text.chars() {
-            if stored.push(c).is_err() {
-                break;
-            }
-        }
-        self.message = Some(Message {
-            text: stored,
-            color,
-            started_ms: None,
-        });
-    }
-
-    /// Whether a message is scrolling.
-    pub fn has_message(&self) -> bool {
-        self.message.is_some()
-    }
-
     /// Draw the scene as it looks at `now_ms`. Clears the target first.
     pub fn render<D>(&mut self, now_ms: u64, target: &mut D) -> Result<(), D::Error>
     where
         D: DrawTarget<Color = Rgb888>,
     {
         target.clear(Rgb888::BLACK)?;
-
-        if let Some(message) = &mut self.message {
-            let started = *message.started_ms.get_or_insert(now_ms);
-            let scrolled = (now_ms.saturating_sub(started) * SCROLL_PX_PER_S / 1000) as i32;
-            let text_width = (message.text.chars().count() * FONT_6X10.character_size.width as usize) as i32;
-            let x = WIDTH as i32 - scrolled;
-            if x + text_width > 0 {
-                let style = MonoTextStyle::new(&FONT_6X10, message.color);
-                Text::with_baseline(&message.text, Point::new(x, 0), style, Baseline::Top).draw(target)?;
-                return Ok(());
-            }
-            // Scrolled off the left edge: done, fall through to the slots.
-            self.message = None;
-        }
 
         let n = self.slots.len();
         for (i, slot) in self.slots.iter().enumerate() {
@@ -160,24 +100,6 @@ impl Scene {
         }
         Ok(())
     }
-}
-
-/// Progress below which [`draw_hold_bar`] draws nothing, so ordinary short presses
-/// don't flash a bar (about 150 ms of a 700 ms hold).
-const HOLD_BAR_MIN: u32 = 56;
-
-/// Draw a "keep holding" bar along the bottom row, `progress` in `0..=256` filling it
-/// left to right. Draws nothing for very short holds.
-pub fn draw_hold_bar<D>(progress: u32, target: &mut D) -> Result<(), D::Error>
-where
-    D: DrawTarget<Color = Rgb888>,
-{
-    if progress < HOLD_BAR_MIN {
-        return Ok(());
-    }
-    let width = (progress.min(256) as usize * WIDTH).div_ceil(256);
-    let bar = Rectangle::new(Point::new(0, HEIGHT as i32 - 1), Size::new(width as u32, 1));
-    target.fill_solid(&bar, Rgb888::WHITE)
 }
 
 /// Left edge and width of slot `i` of `n`, sharing the width evenly with gaps between.
@@ -261,34 +183,5 @@ mod tests {
         let blink = Slot::new(RED, Anim::Blink);
         assert_eq!(blink.color_at(0), RED);
         assert_ne!(blink.color_at(600), RED);
-    }
-
-    #[test]
-    fn message_hides_slots_then_scrolls_away() {
-        let mut scene = Scene::new();
-        scene.set_slots(&[Slot::new(GREEN, Anim::Solid)]);
-        scene.show_message("hi", Rgb888::WHITE);
-
-        // Starts just off the right edge: nothing visible, slots hidden.
-        let fb = rendered(&mut scene, 10_000);
-        assert!(fb.pixels().iter().flatten().all(|&p| p == Rgb888::BLACK));
-
-        // Half way, some text is lit.
-        let fb = rendered(&mut scene, 11_000);
-        assert!(fb.pixels().iter().flatten().any(|&p| p == Rgb888::WHITE));
-        assert!(scene.has_message());
-
-        // (53 + 12) px at 25 px/s is 2.6 s: gone, slots back.
-        let fb = rendered(&mut scene, 12_700);
-        assert!(!scene.has_message());
-        assert_eq!(fb.pixel(0, 0), GREEN);
-    }
-
-    #[test]
-    fn long_message_is_cut_off() {
-        let mut scene = Scene::new();
-        let long = "x".repeat(MAX_TEXT + 50);
-        scene.show_message(&long, Rgb888::WHITE);
-        assert_eq!(scene.message.as_ref().unwrap().text.len(), MAX_TEXT);
     }
 }

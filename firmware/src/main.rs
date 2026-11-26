@@ -1,9 +1,10 @@
 //! magicbar firmware: draws a [`Scene`] on the Galactic Unicorn at 60 fps.
 //!
-//! For now it runs the built-in demo (see `magicbar_core::demo`). Button handling
-//! lives in `magicbar_core::input`; this file only reads the pins.
+//! Everything above the hardware lives in `magicbar_core`: this file reads the pins,
+//! runs the app manager every frame, and copies its framebuffer to the display.
 //!
 //! - BRIGHT+ / BRIGHT−: brightness (hold to ramp)
+//! - SLEEP: for now, a test notification
 
 #![no_std]
 #![no_main]
@@ -16,8 +17,10 @@ use embassy_rp::usb::{self as rp_usb, Driver};
 use embassy_time::{Duration, Instant, Ticker};
 use galactic_unicorn::{AudioInterruptHandler, GalacticUnicorn, HEIGHT, WIDTH};
 use log::info;
-use magicbar_core::demo::Demo;
+use magicbar_core::app::Manager;
+use magicbar_core::apps::{life::Life, status::Status};
 use magicbar_core::input::{Button, Buttons, Press};
+use magicbar_core::{Framebuffer, Rgb888};
 use panic_halt as _;
 use pico_graphics::PenRgb888;
 
@@ -64,26 +67,36 @@ async fn main(spawner: Spawner) {
 
     let mut graphics = PenRgb888::<WIDTH, HEIGHT>::new();
     let mut buttons = Buttons::new();
-    let mut demo = Demo::new();
+    let mut fb = Framebuffer::new();
+    let mut status = Status::new();
+    // Not random, but it only seeds the screensaver.
+    let mut life = Life::new(Instant::now().as_ticks() as u32);
+    let mut manager = Manager::new([&mut status, &mut life], Instant::now().as_millis());
     info!("magicbar up, {WIDTH}x{HEIGHT}");
 
     let mut ticker = Ticker::every(Duration::from_hz(60));
     loop {
         let now_ms = Instant::now().as_millis();
         let mut brightness_step = 0.0;
+        let mut test_notification = false;
         buttons.poll(now_ms, |b| unicorn.is_pressed(pin_for(b)), |event| {
             info!("{:?} {:?}", event.button, event.press);
             match (event.button, event.press) {
                 (Button::BrightnessUp, Press::Down | Press::Repeat) => brightness_step += BRIGHTNESS_STEP,
                 (Button::BrightnessDown, Press::Down | Press::Repeat) => brightness_step -= BRIGHTNESS_STEP,
-                _ => demo.handle(event),
+                (Button::Sleep, Press::Short) => test_notification = true,
+                _ => manager.handle(event, now_ms),
             }
         });
+        if test_notification {
+            manager.notify("test notification", Rgb888::new(255, 200, 0));
+        }
         if brightness_step != 0.0 {
             unicorn.adjust_brightness(brightness_step);
         }
 
-        let Ok(()) = demo.render(now_ms, &buttons, &mut graphics);
+        manager.render(now_ms, &buttons, &mut fb);
+        let Ok(()) = fb.draw_to(&mut graphics);
         unicorn.update(&graphics);
         ticker.next().await;
     }

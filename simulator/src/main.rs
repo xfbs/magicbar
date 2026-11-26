@@ -5,16 +5,17 @@
 //! | Key           | Button          |
 //! | ------------- | --------------- |
 //! | `A` `B` `C` `D` | A, B, C, D    |
-//! | `S`           | sleep           |
+//! | `S`           | sleep (for now: test notification) |
 //! | `+` / `-`     | volume          |
 //! | `Up` / `Down` | brightness      |
 //! | `Esc`         | quits           |
 
 use std::time::Instant;
 
-use magicbar_core::demo::Demo;
+use magicbar_core::app::Manager;
+use magicbar_core::apps::{life::Life, status::Status};
 use magicbar_core::input::{Button, Buttons, Press};
-use magicbar_core::{Framebuffer, HEIGHT, RgbColor, WIDTH};
+use magicbar_core::{Framebuffer, HEIGHT, Rgb888, RgbColor, WIDTH};
 use minifb::{Key, Window, WindowOptions};
 
 /// Window pixels per LED.
@@ -48,7 +49,10 @@ fn main() {
 
     let start = Instant::now();
     let mut buttons = Buttons::new();
-    let mut demo = Demo::new();
+    let mut status = Status::new();
+    let mut life = Life::new(std::process::id());
+    let mut manager = Manager::new([&mut status, &mut life], 0);
+    let mut notifications = 0;
     let mut brightness: f32 = 1.0;
     let mut fb = Framebuffer::new();
     let mut pixels = vec![0u32; w * h];
@@ -61,11 +65,15 @@ fn main() {
             match (event.button, event.press) {
                 (Button::BrightnessUp, Press::Down | Press::Repeat) => brightness = (brightness + BRIGHTNESS_STEP).min(1.0),
                 (Button::BrightnessDown, Press::Down | Press::Repeat) => brightness = (brightness - BRIGHTNESS_STEP).max(0.0),
-                _ => demo.handle(event),
+                (Button::Sleep, Press::Short) => {
+                    notifications += 1;
+                    manager.notify(&format!("test notification {notifications}"), Rgb888::new(255, 200, 0));
+                }
+                _ => manager.handle(event, now_ms),
             }
         });
 
-        let Ok(()) = demo.render(now_ms, &buttons, &mut fb);
+        manager.render(now_ms, &buttons, &mut fb);
         draw_leds(&fb, brightness, &mask, &mut pixels);
         window.update_with_buffer(&pixels, w, h).expect("draw window");
     }

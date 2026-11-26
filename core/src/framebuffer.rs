@@ -2,9 +2,8 @@ use embedded_graphics::{pixelcolor::Rgb888, prelude::*};
 
 use crate::{HEIGHT, WIDTH};
 
-/// A plain 53×11 RGB framebuffer, for the simulator and tests.
-///
-/// The firmware draws into the driver's own framebuffer instead.
+/// A plain 53×11 RGB framebuffer. Apps draw into it; the firmware then copies it to
+/// the display driver with [`Framebuffer::draw_to`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Framebuffer {
     pixels: [[Rgb888; WIDTH]; HEIGHT],
@@ -26,6 +25,23 @@ impl Framebuffer {
     /// The pixel at column `x`, row `y`. Panics if out of range.
     pub fn pixel(&self, x: usize, y: usize) -> Rgb888 {
         self.pixels[y][x]
+    }
+
+    /// Set the pixel at column `x`, row `y`. Panics if out of range.
+    pub fn set(&mut self, x: usize, y: usize, color: Rgb888) {
+        self.pixels[y][x] = color;
+    }
+
+    /// Copy every pixel onto another target, e.g. the display driver's buffer.
+    pub fn draw_to<D>(&self, target: &mut D) -> Result<(), D::Error>
+    where
+        D: DrawTarget<Color = Rgb888>,
+    {
+        target.draw_iter(self.pixels.iter().enumerate().flat_map(|(y, row)| {
+            row.iter()
+                .enumerate()
+                .map(move |(x, &color)| Pixel(Point::new(x as i32, y as i32), color))
+        }))
     }
 }
 

@@ -138,7 +138,9 @@ Presses are events (`core::input`): `Down` → `Short` or `Long` → `Repeat`…
 ### What this means for code
 
 - **Input routing order:** alarm → notification → menu → app. An app only sees
-  presses nothing above it used
+  presses nothing above it used. Once something uses a press, it also gets the
+  rest of it (repeats, release), so nothing stray leaks underneath
+- **Apps get** C short presses and all of D. A/B and long C belong to the manager
 - **Apps describe their settings; they don't draw menus.** The shared menu
   draws and edits them:
 
@@ -234,8 +236,10 @@ bytes. The CLI turns `Europe/Berlin` into that string.
 ### 2. Local device (no network)
 
 - [x] Button handling: debounce, short/long press, repeat, hold progress
-- [ ] `App` trait, app manager (A/B switching, name slide), notification overlay
-- [ ] Simulator runs the app manager
+- [x] `App` trait, app manager (A/B switching, name slide), notification overlay
+  (menu is a stub until the settings menu exists)
+- [x] Simulator runs the app manager
+- [x] Placeholder apps: Status (demo slots), Life (ambient)
 - [ ] Clock app (time set by CLI for now)
 - [ ] Timer app
 - [ ] Alarm app with sound, snooze, dismiss

@@ -16,9 +16,9 @@
 /// Debounce time: a change must last this long to count.
 pub const DEBOUNCE_MS: u64 = 20;
 /// How long a button must be held for a long press.
-pub const LONG_MS: u64 = 700;
+pub const LONG_MS: u64 = 500;
 /// Time between repeats once a long press has fired.
-pub const REPEAT_MS: u64 = 100;
+pub const REPEAT_MS: u64 = 50;
 
 /// The buttons on the Galactic Unicorn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

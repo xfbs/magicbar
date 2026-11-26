@@ -96,8 +96,15 @@ A–D mean the same everywhere:
 | C      | OK / do it            |
 | D      | back / cancel         |
 
-The side buttons are system-wide and never reach apps: BRIGHT± (long press:
-auto from the light sensor), VOL±, SLEEP (display off / on).
+The side buttons are system-wide and never reach apps; the manager handles them
+whatever is showing:
+
+- **BRIGHT± / VOL±:** 16 steps each, hold to repeat. A level overlay (icon + bar)
+  shows on top of everything for 1.5 s. Volume pops at the new level (at most
+  every 150 ms, silent at 0). Brightness never goes below the first step.
+  Later: long press for auto brightness from the light sensor
+- **SLEEP:** display off. While off, the first press of any button only wakes
+  it; alerts (timer, alarm) wake it by themselves
 
 Presses are events (`core::input`): `Down` → `Short` or `Long` → `Repeat`… →
 `Up`. Long press is 700 ms, repeat every 100 ms.

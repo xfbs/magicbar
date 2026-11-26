@@ -5,7 +5,8 @@
 //! | Key           | Button          |
 //! | ------------- | --------------- |
 //! | `A` `B` `C` `D` | A, B, C, D    |
-//! | `S`           | sleep (for now: test notification) |
+//! | `S`           | sleep           |
+//! | `N`           | (simulator only) a test notification |
 //! | `+` / `-`     | volume          |
 //! | `Up` / `Down` | brightness      |
 //! | `Esc`         | quits           |
@@ -14,7 +15,7 @@ use std::time::Instant;
 
 use magicbar_core::app::Manager;
 use magicbar_core::apps::{clock::Clock, life::Life, status::Status, timer::Timer};
-use magicbar_core::input::{Button, Buttons, Press};
+use magicbar_core::input::{Button, Buttons};
 use magicbar_core::sound::Player;
 use magicbar_core::{Framebuffer, HEIGHT, Rgb888, RgbColor, WIDTH};
 use minifb::{Key, Window, WindowOptions};
@@ -25,8 +26,6 @@ const CELL: usize = 16;
 const LED_RADIUS: f32 = 6.0;
 /// Colour of an unlit LED, so the grid stays visible.
 const OFF: u32 = 0x0018_1818;
-/// Brightness change per press or repeat.
-const BRIGHTNESS_STEP: f32 = 0.05;
 
 /// The key that stands in for `button`.
 fn key_for(button: Button) -> Key {
@@ -62,7 +61,7 @@ fn main() {
     manager.clock_mut().set(0, local.timestamp_millis());
     manager.clock_mut().set_utc_offset_min(local.offset().local_minus_utc() / 60);
     let mut notifications = 0;
-    let mut brightness: f32 = 1.0;
+    let mut volume = manager.volume();
     let mut fb = Framebuffer::new();
     let mut pixels = vec![0u32; w * h];
     let mask = led_mask();
@@ -71,23 +70,23 @@ fn main() {
         let now_ms = start.elapsed().as_millis() as u64;
         buttons.poll(now_ms, |b| window.is_key_down(key_for(b)), |event| {
             println!("{:?} {:?}", event.button, event.press);
-            match (event.button, event.press) {
-                (Button::BrightnessUp, Press::Down | Press::Repeat) => brightness = (brightness + BRIGHTNESS_STEP).min(1.0),
-                (Button::BrightnessDown, Press::Down | Press::Repeat) => brightness = (brightness - BRIGHTNESS_STEP).max(0.0),
-                (Button::Sleep, Press::Short) => {
-                    notifications += 1;
-                    manager.notify(&format!("test notification {notifications}"), Rgb888::new(255, 200, 0));
-                }
-                _ => manager.handle(event, now_ms),
-            }
+            manager.handle(event, now_ms);
         });
+        if window.is_key_pressed(Key::N, minifb::KeyRepeat::No) {
+            notifications += 1;
+            manager.notify(&format!("test notification {notifications}"), Rgb888::new(255, 200, 0));
+        }
+        if manager.volume() != volume {
+            volume = manager.volume();
+            println!("volume {:.0}%", volume * 100.0);
+        }
 
         manager.render(now_ms, &buttons, &mut fb);
         if let Some(sound) = manager.take_sound() {
             player.start(sound, now_ms);
         }
         player.poll(now_ms, |play| println!("♪ {} Hz, {} ms (voice {})", play.note.freq_hz, play.note.length_ms, play.voice));
-        draw_leds(&fb, brightness, &mask, &mut pixels);
+        draw_leds(&fb, manager.brightness(), &mask, &mut pixels);
         window.update_with_buffer(&pixels, w, h).expect("draw window");
     }
 }

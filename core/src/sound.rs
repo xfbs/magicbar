@@ -11,6 +11,8 @@
 pub enum Sound {
     /// Two rising notes: timer done.
     Chime,
+    /// A short click: feedback when changing the volume, at the new volume.
+    Pop,
 }
 
 /// One note of a sound.
@@ -33,6 +35,7 @@ impl Sound {
                 Note { at_ms: 0, freq_hz: 1319, length_ms: 400 },
                 Note { at_ms: 160, freq_hz: 1976, length_ms: 700 },
             ],
+            Sound::Pop => &[Note { at_ms: 0, freq_hz: 880, length_ms: 60 }],
         }
     }
 }

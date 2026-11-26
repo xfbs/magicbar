@@ -3,9 +3,8 @@
 //! Everything above the hardware lives in `magicbar_core`: this file reads the pins,
 //! runs the app manager every frame, and copies its framebuffer to the display.
 //!
-//! - BRIGHT+ / BRIGHT−: brightness (hold to ramp)
-//! - VOL+ / VOL−: volume (hold to ramp)
-//! - SLEEP: for now, a test notification
+//! Every button goes to the manager, side buttons included; this file applies the
+//! brightness and volume it asks for.
 
 #![no_std]
 #![no_main]
@@ -21,9 +20,9 @@ use galactic_unicorn::{AudioInterruptHandler, GalacticUnicorn, HEIGHT, WIDTH};
 use log::info;
 use magicbar_core::app::Manager;
 use magicbar_core::apps::{clock::Clock, life::Life, status::Status, timer::Timer};
-use magicbar_core::input::{Button, Buttons, Press};
+use magicbar_core::input::{Button, Buttons};
 use magicbar_core::sound::{Play, Player};
-use magicbar_core::{Framebuffer, Rgb888};
+use magicbar_core::Framebuffer;
 use panic_halt as _;
 use pico_graphics::PenRgb888;
 
@@ -39,11 +38,6 @@ bind_interrupts!(struct Irqs {
 async fn usb_task(driver: Driver<'static, USB>) {
     usb::run(driver).await
 }
-
-/// Brightness change per press or repeat.
-const BRIGHTNESS_STEP: f32 = 0.05;
-/// Volume change per press or repeat.
-const VOLUME_STEP: f32 = 0.05;
 
 /// Start a note on the synth. It fades out by itself: no release needed.
 fn play_note(unicorn: &mut GalacticUnicorn<'_>, play: Play) {
@@ -100,8 +94,6 @@ async fn main(spawner: Spawner) {
 
     let pio = Pio::new(p.PIO0, Irqs);
     let mut unicorn = GalacticUnicorn::new(galactic_unicorn::peripherals!(p, pio), Irqs);
-    unicorn.set_brightness(0.5);
-    unicorn.set_volume(0.5);
 
     let mut graphics = PenRgb888::<WIDTH, HEIGHT>::new();
     let mut buttons = Buttons::new();
@@ -119,29 +111,14 @@ async fn main(spawner: Spawner) {
     let mut ticker = Ticker::every(Duration::from_hz(60));
     loop {
         let now_ms = Instant::now().as_millis();
-        let (mut brightness_step, mut volume_step) = (0.0, 0.0);
-        let mut test_notification = false;
         buttons.poll(now_ms, |b| unicorn.is_pressed(pin_for(b)), |event| {
             info!("{:?} {:?}", event.button, event.press);
-            match (event.button, event.press) {
-                (Button::BrightnessUp, Press::Down | Press::Repeat) => brightness_step += BRIGHTNESS_STEP,
-                (Button::BrightnessDown, Press::Down | Press::Repeat) => brightness_step -= BRIGHTNESS_STEP,
-                (Button::VolumeUp, Press::Down | Press::Repeat) => volume_step += VOLUME_STEP,
-                (Button::VolumeDown, Press::Down | Press::Repeat) => volume_step -= VOLUME_STEP,
-                (Button::Sleep, Press::Short) => test_notification = true,
-                _ => manager.handle(event, now_ms),
-            }
+            manager.handle(event, now_ms);
         });
-        if test_notification {
-            manager.notify("test notification", Rgb888::new(255, 200, 0));
-        }
-        if brightness_step != 0.0 {
-            unicorn.adjust_brightness(brightness_step);
-        }
-        if volume_step != 0.0 {
-            unicorn.adjust_volume(volume_step);
-        }
 
+        // Brightness applies to pixels written after it is set, so before `update`.
+        unicorn.set_brightness(manager.brightness());
+        unicorn.set_volume(manager.volume());
         manager.render(now_ms, &buttons, &mut fb);
         let Ok(()) = fb.draw_to(&mut graphics);
         unicorn.update(&graphics);

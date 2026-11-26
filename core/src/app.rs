@@ -16,12 +16,19 @@
 //! in the background. What it raises becomes a notification, with a sound that
 //! repeats until dismissed; the hardware side plays [`Manager::take_sound`].
 //!
-//! Side buttons (sleep, volume, brightness) are ignored here; the hardware side
-//! handles them.
+//! The side buttons are the system's, whatever is showing:
+//!
+//! - **BRIGHT± / VOL±** step [`brightness`](Manager::brightness) and
+//!   [`volume`](Manager::volume) (16 steps; hold to repeat) and show a level overlay
+//!   on top of everything. Volume changes pop at the new volume. The hardware side
+//!   applies both levels every frame
+//! - **SLEEP** turns the display off. While it is off, the first press of any button
+//!   only wakes it, and an alert wakes it by itself
 
 use embedded_graphics::{prelude::*, primitives::Rectangle};
 
 use crate::input::{Button, Buttons, Event, Press};
+use crate::levels::{self, Level};
 use crate::menu::{self, Menu, Outcome, Sources};
 use crate::settings::Settings;
 use crate::sound::Sound;
@@ -104,6 +111,9 @@ pub const SOUND_REPEAT_MS: u64 = 5000;
 /// …this many times at most (about a minute), then it stays quiet.
 pub const SOUND_REPEATS: u8 = 12;
 
+/// Volume pops come at most this often while holding VOL±.
+pub const POP_EVERY_MS: u64 = 150;
+
 /// Progress below which the hold bar is not drawn, so short presses don't flash it
 /// (about 150 ms of a 700 ms hold).
 const HOLD_BAR_MIN: u32 = 56;
@@ -175,8 +185,16 @@ pub struct Manager<'a, const N: usize> {
     /// What `render` drew last, for swiping it out.
     last_frame: Framebuffer,
     /// Buttons whose current press was used up; ignored until released.
-    swallowed: [bool; 4],
+    swallowed: [bool; Button::ALL.len()],
     clock: WallClock,
+    /// Brightness step, `MIN_BRIGHTNESS..=STEPS`.
+    brightness: u8,
+    /// Volume step, `0..=STEPS`.
+    volume: u8,
+    display_on: bool,
+    /// The level overlay, while it shows.
+    overlay: Option<(Level, u64)>,
+    last_pop_ms: Option<u64>,
 }
 
 impl<'a, const N: usize> Manager<'a, N> {
@@ -193,8 +211,13 @@ impl<'a, const N: usize> Manager<'a, N> {
             last_input_ms: now_ms,
             menu: Menu::new(),
             last_frame: Framebuffer::new(),
-            swallowed: [false; 4],
+            swallowed: [false; Button::ALL.len()],
             clock: WallClock::new(),
+            brightness: levels::STEPS / 2,
+            volume: levels::STEPS / 2,
+            display_on: true,
+            overlay: None,
+            last_pop_ms: None,
         };
         manager.apps[0].shown(&Ctx { now_ms, clock: &manager.clock });
         manager
@@ -208,6 +231,37 @@ impl<'a, const N: usize> Manager<'a, N> {
     /// The wall clock, to set the time or time zone.
     pub fn clock_mut(&mut self) -> &mut WallClock {
         &mut self.clock
+    }
+
+    /// Display brightness, `0.0..=1.0`. Never 0: [`display_on`](Self::display_on)
+    /// says whether to show anything at all.
+    pub fn brightness(&self) -> f32 {
+        f32::from(self.brightness) / f32::from(levels::STEPS)
+    }
+
+    /// Speaker volume, `0.0..=1.0`.
+    pub fn volume(&self) -> f32 {
+        f32::from(self.volume) / f32::from(levels::STEPS)
+    }
+
+    /// Whether the display is on. When off, [`render`](Self::render) draws black.
+    pub fn display_on(&self) -> bool {
+        self.display_on
+    }
+
+    fn step_brightness(&mut self, delta: i8, now_ms: u64) {
+        self.brightness = self.brightness.saturating_add_signed(delta).clamp(levels::MIN_BRIGHTNESS, levels::STEPS);
+        self.overlay = Some((Level::Brightness, now_ms + levels::OVERLAY_MS));
+    }
+
+    fn step_volume(&mut self, delta: i8, now_ms: u64) {
+        self.volume = self.volume.saturating_add_signed(delta).min(levels::STEPS);
+        self.overlay = Some((Level::Volume, now_ms + levels::OVERLAY_MS));
+        let pop_due = self.last_pop_ms.is_none_or(|last| now_ms >= last + POP_EVERY_MS);
+        if self.volume > 0 && pop_due {
+            self.sound = Some(Sound::Pop);
+            self.last_pop_ms = Some(now_ms);
+        }
     }
 
     /// Name of the app in front.
@@ -242,21 +296,42 @@ impl<'a, const N: usize> Manager<'a, N> {
 
     /// Route a button event (see the module docs for the order).
     pub fn handle(&mut self, event: Event, now_ms: u64) {
-        let index = match event.button {
-            Button::A => 0,
-            Button::B => 1,
-            Button::C => 2,
-            Button::D => 3,
-            _ => return,
-        };
-        self.last_input_ms = now_ms;
-
+        let index = event.button as usize;
         if self.swallowed[index] {
             if event.press == Press::Up {
                 self.swallowed[index] = false;
             }
             return;
         }
+
+        // Display off: the first press only wakes it.
+        if !self.display_on {
+            if event.press == Press::Down {
+                self.display_on = true;
+                self.last_input_ms = now_ms;
+                self.swallowed[index] = true;
+            }
+            return;
+        }
+
+        // Side buttons: the system's, whatever is showing.
+        match (event.button, event.press) {
+            (Button::BrightnessUp, Press::Down | Press::Repeat) => return self.step_brightness(1, now_ms),
+            (Button::BrightnessDown, Press::Down | Press::Repeat) => return self.step_brightness(-1, now_ms),
+            (Button::VolumeUp, Press::Down | Press::Repeat) => return self.step_volume(1, now_ms),
+            (Button::VolumeDown, Press::Down | Press::Repeat) => return self.step_volume(-1, now_ms),
+            (Button::Sleep, Press::Short) => {
+                self.display_on = false;
+                self.overlay = None;
+                return;
+            }
+            (Button::Sleep | Button::BrightnessUp | Button::BrightnessDown | Button::VolumeUp | Button::VolumeDown, _) => {
+                return;
+            }
+            _ => {}
+        }
+        self.last_input_ms = now_ms;
+
         // Use up the rest of this press, unless it just ended.
         let mut swallow = || self.swallowed[index] = event.press != Press::Up;
 
@@ -316,6 +391,19 @@ impl<'a, const N: usize> Manager<'a, N> {
     /// Draw the screen at `now_ms`. `buttons` is for the hold-C progress bar.
     pub fn render(&mut self, now_ms: u64, buttons: &Buttons, fb: &mut Framebuffer) {
         self.draw(now_ms, buttons, fb);
+        if !self.display_on {
+            let Ok(()) = fb.clear(Rgb888::BLACK);
+        } else if let Some((level, until)) = self.overlay {
+            if now_ms < until {
+                let value = match level {
+                    Level::Brightness => self.brightness,
+                    Level::Volume => self.volume,
+                };
+                levels::draw_overlay(level, value, fb);
+            } else {
+                self.overlay = None;
+            }
+        }
         self.last_frame.clone_from(fb);
     }
 
@@ -335,6 +423,7 @@ impl<'a, const N: usize> Manager<'a, N> {
         for app in self.apps.iter_mut() {
             if let Some(alert) = app.tick(&ctx) {
                 push_notification(&mut self.notifications, alert.text, alert.color, alert.sound);
+                self.display_on = true;
             }
         }
 
@@ -724,13 +813,92 @@ mod tests {
         assert_eq!(clock.get(0), crate::settings::Value::Toggle(false), "seconds turned off");
     }
 
+    fn two_apps<'a>(x: &'a mut Rec, y: &'a mut Rec) -> Manager<'a, 2> {
+        Manager::new([x, y], 0)
+    }
+
     #[test]
-    fn side_buttons_are_ignored() {
+    fn brightness_steps_and_never_goes_dark() {
         let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
-        let mut m = Manager::new([&mut x, &mut y], 0);
+        let mut m = two_apps(&mut x, &mut y);
+        let step = 1.0 / f32::from(levels::STEPS);
+        assert_eq!(m.brightness(), 0.5);
+        m.handle(ev(Button::BrightnessUp, Press::Down), 0);
+        assert_eq!(m.brightness(), 0.5 + step);
+        for _ in 0..levels::STEPS {
+            m.handle(ev(Button::BrightnessDown, Press::Repeat), 0);
+        }
+        assert_eq!(m.brightness(), f32::from(levels::MIN_BRIGHTNESS) * step, "dimmest, not off");
+        m.handle(ev(Button::BrightnessDown, Press::Up), 0);
+        assert_eq!(m.current_name(), "X");
+    }
+
+    #[test]
+    fn level_overlay_covers_everything_then_goes() {
+        let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
+        let mut m = two_apps(&mut x, &mut y);
         m.notify("n", Rgb888::WHITE);
+        m.handle(ev(Button::VolumeUp, Press::Down), 1000);
+        let over = screen(&mut m, 1000);
+        // Column 40 is in the bar; the scrolling "n" only gets there after 3 s.
+        assert_ne!(over.pixel(40, 5), Rgb888::BLACK, "bar drawn over the notification");
+        assert_eq!(m.notification_count(), 1, "notification still there underneath");
+        let after = screen(&mut m, 1000 + levels::OVERLAY_MS);
+        assert_eq!(after.pixel(40, 5), Rgb888::BLACK, "overlay gone, notification back");
+    }
+
+    #[test]
+    fn volume_pops_but_not_too_often_and_not_at_zero() {
+        let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
+        let mut m = two_apps(&mut x, &mut y);
+        m.handle(ev(Button::VolumeUp, Press::Down), 0);
+        assert_eq!(m.take_sound(), Some(Sound::Pop));
+        m.handle(ev(Button::VolumeUp, Press::Repeat), 100);
+        assert_eq!(m.take_sound(), None, "too soon");
+        m.handle(ev(Button::VolumeUp, Press::Repeat), 200);
+        assert_eq!(m.take_sound(), Some(Sound::Pop));
+        assert_eq!(m.volume(), 0.5 + 3.0 / f32::from(levels::STEPS));
+
+        for i in 0..u64::from(levels::STEPS) {
+            m.handle(ev(Button::VolumeDown, Press::Repeat), 1000 + i * 1000);
+            if m.volume() == 0.0 {
+                assert_eq!(m.take_sound(), None, "silent at zero");
+                break;
+            }
+            m.take_sound();
+        }
+        assert_eq!(m.volume(), 0.0);
+    }
+
+    #[test]
+    fn sleep_blanks_and_the_waking_press_does_nothing_else() {
+        let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
+        let mut m = two_apps(&mut x, &mut y);
         short(&mut m, Button::Sleep, 0);
-        short(&mut m, Button::BrightnessUp, 0);
+        assert!(!m.display_on());
+        assert_eq!(screen(&mut m, 0).lit_count(), 0);
+
+        short(&mut m, Button::B, 1000);
+        assert!(m.display_on());
+        assert_eq!(m.current_name(), "X", "B only woke the display");
+        assert_eq!(screen(&mut m, 1000).pixel(0, 0), Rgb888::RED);
+
+        short(&mut m, Button::Sleep, 2000);
+        short(&mut m, Button::Sleep, 3000);
+        assert!(m.display_on(), "SLEEP wakes too, without going straight back to sleep");
+    }
+
+    #[test]
+    fn alert_wakes_the_display() {
+        let mut x = Rec::new("X", Rgb888::RED);
+        let mut s = Special { capturing: false, alert_at: Some(1000), events: Vec::new() };
+        let mut m = Manager::new([&mut x, &mut s], 0);
+        short(&mut m, Button::Sleep, 0);
+        screen_of(&mut m, 500);
+        assert!(!m.display_on());
+        let fb = screen_of(&mut m, 1000);
+        assert!(m.display_on());
         assert_eq!(m.notification_count(), 1);
+        assert!(fb.lit_count() > 0 || m.take_sound().is_some());
     }
 }

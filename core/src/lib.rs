@@ -19,6 +19,7 @@ pub mod app;
 pub mod apps;
 mod framebuffer;
 pub mod input;
+pub mod levels;
 pub mod menu;
 pub mod scene;
 pub mod settings;

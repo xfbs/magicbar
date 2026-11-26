@@ -30,8 +30,9 @@ The simulator maps keys to the board's buttons (see `simulator/src/main.rs`).
 | A / B       | `A` / `B`      | previous / next app (Clock, Timer, Status, Life)  |
 | C           | `C`            | app action (Clock: date, Timer: start/pause); hold for the menu |
 | D           | `D`            | app action (Timer: reset; hold to edit); back / close in the menu |
-| SLEEP       | `S`            | for now: sends a test notification (C dismisses)  |
-| BRIGHT+ / − | Up / Down      | brightness (hold to ramp)                         |
-| VOL±        | `+` / `-`      | volume (board only; the simulator prints notes)   |
+| SLEEP       | `S`            | display off; any button wakes it                  |
+| BRIGHT+ / − | Up / Down      | brightness, 16 steps, with an overlay bar         |
+| VOL±        | `+` / `-`      | volume, 16 steps, overlay bar and a pop (the simulator prints notes) |
+| –           | `N`            | simulator only: a test notification (C dismisses) |
 
 See `PLAN.md` for where this is going.

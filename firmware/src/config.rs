@@ -1,0 +1,107 @@
+//! Answering the CLI: requests come from the USB task, are handled in the main loop
+//! (which owns the manager), and the response goes back.
+//!
+//! ```text
+//! USB task ──REQUESTS──► main loop: handle(manager) ──RESPONSES──► USB task
+//! ```
+
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::channel::Channel;
+use magicbar_core::app::{Manager, SetError};
+use magicbar_core::settings::{Kind as CoreKind, Value as CoreValue};
+use magicbar_core::Rgb888;
+use magicbar_protocol::{Error, Info, Kind, Label, Name, Request, Response, SettingInfo, VERSION, Value};
+
+/// Requests from the USB task, waiting for the main loop.
+pub static REQUESTS: Channel<CriticalSectionRawMutex, Request, 1> = Channel::new();
+/// Responses from the main loop, for the USB task to send.
+pub static RESPONSES: Channel<CriticalSectionRawMutex, Response, 1> = Channel::new();
+
+/// Something to do after the response has gone out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// Nothing.
+    Nothing,
+    /// Save the time now (it was just set).
+    SaveTime,
+    /// Restart, after saving.
+    Reboot,
+    /// Restart into the boot ROM's USB mode, after saving.
+    Bootsel,
+}
+
+/// Carry out `request`.
+pub fn handle<const N: usize>(request: Request, manager: &mut Manager<'_, N>, now_ms: u64) -> (Response, After) {
+    match request {
+        Request::Info => (
+            Response::Info(Info {
+                protocol: VERSION,
+                firmware: Label::try_from(env!("CARGO_PKG_VERSION")).unwrap_or_default(),
+                uptime_ms: now_ms,
+                unix_ms: manager.clock().unix_ms(now_ms),
+                utc_offset_min: manager.clock().utc_offset_min(),
+            }),
+            After::Nothing,
+        ),
+        Request::Setting(n) => {
+            let info = manager.entry(n.into()).map(|e| SettingInfo {
+                app: Name::try_from(e.app).unwrap_or_default(),
+                label: Label::try_from(e.setting.label).unwrap_or_default(),
+                kind: to_wire_kind(&e.setting.kind),
+                value: to_wire(e.value),
+                shown: e.value.show(&e.setting.kind),
+            });
+            (Response::Setting(info), After::Nothing)
+        }
+        Request::Set { app, label, value } => {
+            let response = match manager.set_entry(&app, &label, from_wire(value)) {
+                Ok(()) => Response::Done,
+                Err(SetError::Unknown) => Response::Error(Error::UnknownSetting),
+                Err(SetError::Invalid) => Response::Error(Error::InvalidValue),
+            };
+            (response, After::Nothing)
+        }
+        Request::SetTime { unix_ms, utc_offset_min } => {
+            let clock = manager.clock_mut();
+            clock.set(now_ms, unix_ms);
+            clock.set_utc_offset_min(utc_offset_min);
+            (Response::Done, After::SaveTime)
+        }
+        Request::Notify { text, color: [r, g, b] } => {
+            manager.notify(&text, Rgb888::new(r, g, b));
+            (Response::Done, After::Nothing)
+        }
+        Request::Reboot => (Response::Done, After::Reboot),
+        Request::Bootsel => (Response::Done, After::Bootsel),
+    }
+}
+
+fn to_wire(value: CoreValue) -> Value {
+    match value {
+        CoreValue::Toggle(on) => Value::Toggle(on),
+        CoreValue::Choice(i) => Value::Choice(i.min(255) as u8),
+        CoreValue::Number(n) => Value::Number(n),
+        CoreValue::Time { hour, minute } => Value::Time { hour, minute },
+        CoreValue::Date { year, month, day } => Value::Date { year: year as i16, month, day },
+    }
+}
+
+fn from_wire(value: Value) -> CoreValue {
+    match value {
+        Value::Toggle(on) => CoreValue::Toggle(on),
+        Value::Choice(i) => CoreValue::Choice(i.into()),
+        Value::Number(n) => CoreValue::Number(n),
+        Value::Time { hour, minute } => CoreValue::Time { hour, minute },
+        Value::Date { year, month, day } => CoreValue::Date { year: year.into(), month, day },
+    }
+}
+
+fn to_wire_kind(kind: &CoreKind) -> Kind {
+    match *kind {
+        CoreKind::Toggle => Kind::Toggle,
+        CoreKind::Choice(options) => Kind::Choice(options.iter().filter_map(|o| Label::try_from(*o).ok()).collect()),
+        CoreKind::Number { min, max, step, .. } => Kind::Number { min, max, step },
+        CoreKind::Time => Kind::Time,
+        CoreKind::Date => Kind::Date,
+    }
+}

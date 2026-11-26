@@ -10,9 +10,21 @@ pinned by commit.
 ## Run
 
 ```sh
-cargo test -p magicbar-core           # core tests, on the host
+cargo test --workspace                # host tests: core, protocol, cli
 cargo run -p magicbar-simulator       # simulator window
 cd firmware && cargo run --release    # build and flash the board over USB
+cargo run -p magicbar-cli -- info     # talk to the board (see below)
+```
+
+## CLI
+
+```sh
+cargo install --path cli              # installs `magicbar`
+magicbar settings                     # all settings
+magicbar settings alarm time 06:45    # change one
+magicbar time sync                    # set the clock from this computer
+magicbar notify "build failed" --color red
+magicbar logs                         # follow the device log
 ```
 
 - **Flashing:** a running board with this firmware (or the

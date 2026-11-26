@@ -12,6 +12,7 @@
 //! - [`apps`]: the built-in apps
 //! - [`settings`], [`menu`]: what apps let you change, and the menu that changes it
 //! - [`time`]: wall clock and calendar
+//! - [`persist`]: saving settings across reboots
 //! - [`scene`], [`text`]: drawing helpers
 #![cfg_attr(not(test), no_std)]
 
@@ -21,6 +22,7 @@ mod framebuffer;
 pub mod input;
 pub mod levels;
 pub mod menu;
+pub mod persist;
 pub mod scene;
 pub mod settings;
 pub mod sound;

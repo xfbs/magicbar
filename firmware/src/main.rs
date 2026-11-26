@@ -9,8 +9,12 @@
 #![no_std]
 #![no_main]
 
+use core::ops::Range;
+
+use embassy_embedded_hal::adapter::BlockingAsync;
 use embassy_executor::Spawner;
 use embassy_rp::bind_interrupts;
+use embassy_rp::flash::{Blocking, Flash};
 use embassy_rp::peripherals::{PIO0, USB};
 use embassy_rp::pio::{self, Pio};
 use embassy_rp::usb::{self as rp_usb, Driver};
@@ -21,11 +25,15 @@ use log::info;
 use magicbar_core::app::Manager;
 use magicbar_core::apps::{alarm::Alarm, clock::Clock, life::Life, status::Status, timer::Timer};
 use magicbar_core::input::{Button, Buttons};
+use magicbar_core::persist::{Saver, Store, Stored, TIME_KEY};
+
+use crate::config::After;
 use magicbar_core::sound::{Play, Player};
 use magicbar_core::Framebuffer;
 use panic_halt as _;
 use pico_graphics::PenRgb888;
 
+mod config;
 mod usb;
 
 bind_interrupts!(struct Irqs {
@@ -52,6 +60,12 @@ fn play_note(unicorn: &mut GalacticUnicorn<'_>, play: Play) {
     });
     unicorn.play_synth();
 }
+
+/// Flash this firmware uses: the first 2 MiB, which every Pico 2 W has.
+const FLASH_SIZE: usize = 2 * 1024 * 1024;
+/// Where settings are kept: the last 64 KiB of that, left out of the program area in
+/// `memory.x`.
+const STORAGE: Range<u32> = (FLASH_SIZE - 64 * 1024) as u32..FLASH_SIZE as u32;
 
 /// When this firmware was built (ms since 1970), and the build machine's time zone.
 const BUILD_UNIX_MS: &str = env!("MAGICBAR_BUILD_UNIX_MS");
@@ -92,6 +106,11 @@ async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     spawner.spawn(usb_task(Driver::new(p.USB, Irqs)).unwrap());
 
+    // Blocking flash: writes stall the CPU for a few ms either way, and it needs no
+    // DMA channel or interrupt. The display keeps refreshing (DMA from RAM).
+    let flash = Flash::<_, Blocking, FLASH_SIZE>::new_blocking(p.FLASH);
+    let mut store = Store::new(BlockingAsync::new(flash), STORAGE);
+
     let pio = Pio::new(p.PIO0, Irqs);
     let mut unicorn = GalacticUnicorn::new(galactic_unicorn::peripherals!(p, pio), Irqs);
 
@@ -106,6 +125,11 @@ async fn main(spawner: Spawner) {
     let mut life = Life::new(Instant::now().as_ticks() as u32);
     let mut manager = Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut life], Instant::now().as_millis());
     set_clock_from_build_time(&mut manager);
+    let loaded = store.load(&mut manager, Instant::now().as_millis()).await;
+    info!("settings loaded: {loaded:?}");
+    let mut saver = Saver::new(manager.snapshot());
+    // A restart asked for over USB, and when to do it (after the response is out).
+    let mut restart: Option<(After, u64)> = None;
     let mut player = Player::new();
     info!("magicbar up, {WIDTH}x{HEIGHT}");
 
@@ -129,6 +153,46 @@ async fn main(spawner: Spawner) {
             player.start(sound, now_ms);
         }
         player.poll(now_ms, |play| play_note(&mut unicorn, play));
+
+        // A request from the CLI: answer it between frames.
+        let mut save_time_now = false;
+        if let Ok(request) = config::REQUESTS.try_receive() {
+            info!("request {request:?}");
+            let (response, after) = config::handle(request, &mut manager, now_ms);
+            config::RESPONSES.send(response).await;
+            match after {
+                After::Nothing => {}
+                After::SaveTime => save_time_now = true,
+                After::Reboot | After::Bootsel => restart = Some((after, now_ms + 200)),
+            }
+        }
+        if let Some((kind, at)) = restart
+            && now_ms >= at
+        {
+            for (key, value) in saver.flush(&manager.snapshot()) {
+                let _ = store.save(key, Stored::Setting(value)).await;
+            }
+            if let Some(unix_ms) = manager.clock().unix_ms(now_ms) {
+                let _ = store.save(TIME_KEY, Stored::UnixMs(unix_ms)).await;
+            }
+            match kind {
+                After::Bootsel => embassy_rp::rom_data::reset_to_usb_boot(0, 0),
+                _ => cortex_m::peripheral::SCB::sys_reset(),
+            }
+        }
+
+        // Save what changed (once it has settled), and the time every minute.
+        for (key, value) in saver.due(now_ms, &manager.snapshot()) {
+            if let Err(e) = store.save(key, Stored::Setting(value)).await {
+                info!("saving setting {key:#x} failed: {e:?}");
+            }
+        }
+        if (saver.time_due(now_ms) || save_time_now)
+            && let Some(unix_ms) = manager.clock().unix_ms(now_ms)
+            && let Err(e) = store.save(TIME_KEY, Stored::UnixMs(unix_ms)).await
+        {
+            info!("saving the time failed: {e:?}");
+        }
         ticker.next().await;
     }
 }

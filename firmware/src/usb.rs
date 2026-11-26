@@ -1,12 +1,17 @@
 // Adapted from galactic-unicorn-oxide (MIT), src/usb.rs at 7979dca.
-//! USB device: a CDC-ACM serial port for logs plus picotool's reset interface.
+//! USB device: a CDC-ACM serial port for logs, picotool's reset interface, and the
+//! config interface the `magicbar` CLI talks to.
 //!
 //! The reset interface lets `picotool reboot -f -u` (and so `cargo run`) drop a
 //! running board into BOOTSEL without touching the button.
 
-use embassy_futures::join::join;
+use embassy_futures::join::join3;
 use embassy_rp::peripherals::USB;
-use embassy_rp::usb::Driver;
+use embassy_rp::usb::{Driver, Endpoint, In, Out};
+use embassy_usb::driver::{Endpoint as _, EndpointIn as _, EndpointOut as _};
+use magicbar_protocol as protocol;
+
+use crate::config::{REQUESTS, RESPONSES};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embassy_usb::types::InterfaceNumber;
@@ -95,8 +100,75 @@ pub async fn run(driver: Driver<'static, USB>) -> ! {
         interface: interface_number,
     }));
 
+    // Config interface: vendor specific, one bulk endpoint each way.
+    let mut function = builder.function(
+        protocol::INTERFACE_CLASS,
+        protocol::INTERFACE_SUBCLASS,
+        protocol::INTERFACE_PROTOCOL,
+    );
+    let mut interface = function.interface();
+    let mut alt = interface.alt_setting(
+        protocol::INTERFACE_CLASS,
+        protocol::INTERFACE_SUBCLASS,
+        protocol::INTERFACE_PROTOCOL,
+        None,
+    );
+    let from_host = alt.endpoint_bulk_out(None, protocol::MAX_PACKET);
+    let to_host = alt.endpoint_bulk_in(None, protocol::MAX_PACKET);
+    drop(function);
+
     let mut device = builder.build();
     let log = embassy_usb_logger::with_class!(1024, log::LevelFilter::Info, class);
-    join(device.run(), log).await;
+    join3(device.run(), log, serve(from_host, to_host)).await;
     unreachable!()
+}
+
+/// Answer CLI requests forever: read bytes up to a `0` (one message), hand the request
+/// to the main loop, send back its response.
+async fn serve(mut from_host: Endpoint<'static, USB, Out>, mut to_host: Endpoint<'static, USB, In>) -> ! {
+    let mut frame = [0u8; protocol::MAX_MESSAGE];
+    let mut len = 0;
+    let mut overflow = false;
+    loop {
+        from_host.wait_enabled().await;
+        let mut packet = [0u8; protocol::MAX_PACKET as usize];
+        let Ok(n) = from_host.read(&mut packet).await else {
+            // Unplugged or reset: start over.
+            (len, overflow) = (0, false);
+            continue;
+        };
+        for &byte in &packet[..n] {
+            match frame.get_mut(len) {
+                Some(slot) => {
+                    *slot = byte;
+                    len += 1;
+                }
+                None => overflow = true,
+            }
+            if byte != 0 {
+                continue;
+            }
+            let response = match (overflow, protocol::decode::<protocol::Request>(&mut frame[..len])) {
+                (false, Ok(request)) => {
+                    REQUESTS.send(request).await;
+                    RESPONSES.receive().await
+                }
+                _ => protocol::Response::Error(protocol::Error::BadRequest),
+            };
+            send(&mut to_host, &response).await;
+            (len, overflow) = (0, false);
+        }
+    }
+}
+
+async fn send(to_host: &mut Endpoint<'static, USB, In>, response: &protocol::Response) {
+    let mut buf = [0u8; protocol::MAX_MESSAGE];
+    let Ok(bytes) = protocol::encode(response, &mut buf) else {
+        log::warn!("response too large to encode");
+        return;
+    };
+    // Framing is by the final 0, so no zero-length packet is needed.
+    if to_host.write_transfer(bytes, false).await.is_err() {
+        log::warn!("sending a response failed (unplugged?)");
+    }
 }

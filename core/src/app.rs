@@ -33,7 +33,8 @@ use embedded_graphics::{prelude::*, primitives::Rectangle};
 use crate::input::{Button, Buttons, Event, Press};
 use crate::levels::{self, Level};
 use crate::menu::{self, Menu, Outcome, Sources};
-use crate::settings::Settings;
+use crate::persist::{self, Key, Snapshot};
+use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::sound::Sound;
 use crate::text::{self, Marquee};
 use crate::time::{DateTime, WallClock};
@@ -193,6 +194,66 @@ fn push_notification(
     });
 }
 
+/// One setting, from [`Manager::entry`]: for the CLI, which lists and changes them by
+/// name without knowing any app.
+#[derive(Clone, Copy, Debug)]
+pub struct Entry<'s> {
+    /// The app's name, or `SYSTEM`.
+    pub app: &'s str,
+    /// What it is.
+    pub setting: Setting,
+    /// Its value now.
+    pub value: Value,
+}
+
+/// Why [`Manager::set_entry`] failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetError {
+    /// No setting with that app and label.
+    Unknown,
+    /// The value doesn't fit the setting.
+    Invalid,
+}
+
+/// Name of the system's settings in [`Manager::entry`].
+pub const SYSTEM: &str = "SYSTEM";
+
+fn format_plain(n: i32) -> Text {
+    let mut out = Text::new();
+    let _ = core::fmt::write(&mut out, format_args!("{n}"));
+    out
+}
+
+/// The system settings the CLI sees (the clock itself is set with its own request).
+const SYSTEM_SETTINGS: &[(&str, Setting)] = &[
+    (
+        "UTC",
+        Setting {
+            label: "UTC",
+            kind: Kind::Number { min: -12 * 60, max: 14 * 60, step: 15, format: menu::format_utc_offset },
+        },
+    ),
+    (
+        "BRIGHT",
+        Setting {
+            label: "BRIGHT",
+            kind: Kind::Number {
+                min: levels::MIN_BRIGHTNESS as i32,
+                max: levels::STEPS as i32,
+                step: 1,
+                format: format_plain,
+            },
+        },
+    ),
+    (
+        "VOLUME",
+        Setting {
+            label: "VOLUME",
+            kind: Kind::Number { min: 0, max: levels::STEPS as i32, step: 1, format: format_plain },
+        },
+    ),
+];
+
 /// Owns the apps and decides what is on screen.
 pub struct Manager<'a, const N: usize> {
     apps: [&'a mut dyn App; N],
@@ -284,6 +345,118 @@ impl<'a, const N: usize> Manager<'a, N> {
     fn alarm_volume(&self, since_ms: u64) -> f32 {
         let ringing_ms = self.last_render_ms.saturating_sub(since_ms).min(ALARM_RAMP_MS);
         ALARM_MIN_VOLUME + (1.0 - ALARM_MIN_VOLUME) * ringing_ms as f32 / ALARM_RAMP_MS as f32
+    }
+
+    /// Everything to keep across reboots: each app's settings (under `APP/LABEL`),
+    /// then the time zone, brightness and volume (under `SYS/…`). The time itself is
+    /// saved separately (see [`persist`]).
+    pub fn snapshot(&mut self) -> Snapshot {
+        let mut out = Snapshot::new();
+        for app in self.apps.iter_mut() {
+            // `name` borrows the app, `settings` borrows it mutably: copy the name.
+            let name: heapless::String<16> = heapless::String::try_from(app.name()).unwrap_or_default();
+            if let Some(settings) = app.settings() {
+                for (i, setting) in settings.list().iter().enumerate() {
+                    let _ = out.push((persist::key(&name, setting.label), settings.get(i)));
+                }
+            }
+        }
+        for (name, value) in [
+            ("UTC", self.clock.utc_offset_min()),
+            ("BRIGHT", self.brightness.into()),
+            ("VOLUME", self.volume.into()),
+        ] {
+            let _ = out.push((persist::key("SYS", name), Value::Number(value)));
+        }
+        out
+    }
+
+    /// Put back a value from [`snapshot`](Self::snapshot). Unknown keys and values
+    /// of the wrong kind are ignored.
+    pub fn restore(&mut self, key: Key, value: Value) {
+        let number = |v: Value| match v {
+            Value::Number(n) => Some(n),
+            _ => None,
+        };
+        if key == persist::key("SYS", "UTC") {
+            if let Some(n) = number(value) {
+                self.clock.set_utc_offset_min(n.clamp(-12 * 60, 14 * 60));
+            }
+            return;
+        }
+        if key == persist::key("SYS", "BRIGHT") {
+            if let Some(n) = number(value) {
+                self.brightness = n.clamp(levels::MIN_BRIGHTNESS.into(), levels::STEPS.into()) as u8;
+            }
+            return;
+        }
+        if key == persist::key("SYS", "VOLUME") {
+            if let Some(n) = number(value) {
+                self.volume = n.clamp(0, levels::STEPS.into()) as u8;
+            }
+            return;
+        }
+        for app in self.apps.iter_mut() {
+            let name: heapless::String<16> = heapless::String::try_from(app.name()).unwrap_or_default();
+            let Some(settings) = app.settings() else { continue };
+            let list = settings.list();
+            if let Some(i) = list.iter().position(|s| persist::key(&name, s.label) == key) {
+                if value.fits(&list[i].kind) {
+                    settings.set(i, value);
+                }
+                return;
+            }
+        }
+    }
+
+    /// Setting number `n`: every app's settings in order, then the system's (time
+    /// zone, brightness, volume). `None` past the last one.
+    pub fn entry(&mut self, mut n: usize) -> Option<Entry<'_>> {
+        for i in 0..N {
+            let count = self.apps[i].settings().map_or(0, |s| s.list().len());
+            if n < count {
+                let settings = self.apps[i].settings()?;
+                let (setting, value) = (settings.list()[n], settings.get(n));
+                return Some(Entry { app: self.apps[i].name(), setting, value });
+            }
+            n -= count;
+        }
+        let &(_, setting) = SYSTEM_SETTINGS.get(n)?;
+        let value = Value::Number(match setting.label {
+            "UTC" => self.clock.utc_offset_min(),
+            "BRIGHT" => self.brightness.into(),
+            _ => self.volume.into(),
+        });
+        Some(Entry { app: SYSTEM, setting, value })
+    }
+
+    /// Change a setting by app name (or [`SYSTEM`]) and label, ignoring case.
+    pub fn set_entry(&mut self, app: &str, label: &str, value: Value) -> Result<(), SetError> {
+        if app.eq_ignore_ascii_case(SYSTEM) {
+            let (name, setting) = SYSTEM_SETTINGS
+                .iter()
+                .find(|(_, s)| s.label.eq_ignore_ascii_case(label))
+                .ok_or(SetError::Unknown)?;
+            if !value.fits(&setting.kind) {
+                return Err(SetError::Invalid);
+            }
+            self.restore(persist::key("SYS", name), value);
+            return Ok(());
+        }
+        for i in 0..N {
+            if !self.apps[i].name().eq_ignore_ascii_case(app) {
+                continue;
+            }
+            let settings = self.apps[i].settings().ok_or(SetError::Unknown)?;
+            let list = settings.list();
+            let index = list.iter().position(|s| s.label.eq_ignore_ascii_case(label)).ok_or(SetError::Unknown)?;
+            if !value.fits(&list[index].kind) {
+                return Err(SetError::Invalid);
+            }
+            settings.set(index, value);
+            return Ok(());
+        }
+        Err(SetError::Unknown)
     }
 
     /// The app that is ringing, if any.
@@ -977,6 +1150,36 @@ mod tests {
         screen(&mut m, ALARM_RAMP_MS + 800);
         assert_eq!(m.volume(), 1.0 / f32::from(levels::STEPS));
         assert_eq!(m.current_name(), "ALARM");
+    }
+
+    #[test]
+    fn entries_list_apps_then_system_and_set_by_name() {
+        use crate::apps::alarm::Alarm;
+        let mut alarm = Alarm::new();
+        let mut x = Rec::new("X", Rgb888::RED);
+        let mut m = Manager::new([&mut x, &mut alarm], 0);
+
+        let mut names = Vec::new();
+        let mut n = 0;
+        while let Some(e) = m.entry(n) {
+            names.push(format!("{} {}", e.app, e.setting.label));
+            n += 1;
+        }
+        assert_eq!(
+            names,
+            ["ALARM ON", "ALARM TIME", "ALARM DAYS", "ALARM SNOOZE", "SYSTEM UTC", "SYSTEM BRIGHT", "SYSTEM VOLUME"]
+        );
+
+        assert_eq!(m.set_entry("alarm", "time", Value::Time { hour: 6, minute: 45 }), Ok(()));
+        assert_eq!(m.entry(1).unwrap().value, Value::Time { hour: 6, minute: 45 });
+        assert_eq!(m.set_entry("alarm", "time", Value::Toggle(true)), Err(SetError::Invalid));
+        assert_eq!(m.set_entry("alarm", "snooze", Value::Number(99)), Err(SetError::Invalid), "out of range");
+        assert_eq!(m.set_entry("alarm", "nope", Value::Toggle(true)), Err(SetError::Unknown));
+        assert_eq!(m.set_entry("x", "anything", Value::Toggle(true)), Err(SetError::Unknown), "app without settings");
+        assert_eq!(m.set_entry("system", "volume", Value::Number(3)), Ok(()));
+        assert_eq!(m.volume(), 3.0 / f32::from(levels::STEPS));
+        assert_eq!(m.set_entry("system", "utc", Value::Number(330)), Ok(()));
+        assert_eq!(m.clock().utc_offset_min(), 330);
     }
 
     #[test]

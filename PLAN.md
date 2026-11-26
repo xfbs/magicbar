@@ -171,20 +171,30 @@ Presses are events (`core::input`): `Down` → `Short` or `Long` → `Repeat`…
 ### USB
 
 A third USB interface next to the log serial port and the picotool reset
-interface: vendor class, bulk endpoints, `postcard` frames. The CLI uses
-`nusb` (no drivers needed on macOS).
+interface: vendor class (`0xff`, subclass `M`), one bulk endpoint each way. The
+CLI uses `nusb` (no drivers needed on macOS or Linux).
 
-| Command                         | Does                                        |
-| ------------------------------- | ------------------------------------------- |
-| `magicbar info`                 | device ID, firmware version, public key     |
-| `magicbar setup`                | guided: Wi-Fi, time zone, server, pairing   |
-| `magicbar wifi scan` / `set`    | networks, credentials                       |
-| `magicbar time set`             | set the clock without a network             |
-| `magicbar alarm add` / `list`   | alarms                                      |
-| `magicbar server set`           | use another relay (address + public key)    |
-| `magicbar pair`                 | trust this CLI (see below)                  |
-| `magicbar flash <uf2>`          | reboot to BOOTSEL and flash                 |
-| `magicbar logs`                 | follow the log                              |
+- **Messages:** `protocol/` crate. `postcard`, COBS-framed (each message ends in
+  `0`, so a reader that loses its place recovers at the next one)
+- **Conversation:** strictly request → response, CLI first. The device never
+  starts one
+- **Versioning:** `protocol::VERSION`; the CLI asks for `Info` first and refuses
+  a mismatch
+- **Settings are generic:** the CLI asks for setting #0, #1, … and gets app,
+  label, kind and value; any app's settings work without CLI changes
+
+| Command                                   | Does                                          |
+| ----------------------------------------- | --------------------------------------------- |
+| `magicbar info`                           | firmware, protocol, uptime, device clock      |
+| `magicbar settings [app] [label] [value]` | list all / one app / one setting / change it  |
+| `magicbar time` / `magicbar time sync`    | compare / set the device clock and time zone  |
+| `magicbar notify TEXT [--color c]`        | show a notification                           |
+| `magicbar logs`                           | follow the USB serial log                     |
+| `magicbar reboot` / `bootsel`             | restart / restart into USB boot mode          |
+| `magicbar setup`, `wifi`, `pair`          | later (phase 3)                               |
+
+Flashing stays with `picotool` for now. Later idea: embed the UF2 in the CLI,
+`bootsel`, and copy it to the drive that appears; no picotool needed.
 
 ### Pairing (draft)
 
@@ -227,10 +237,14 @@ Crates to evaluate: `snow` (Noise, needs `alloc`: fine with a small heap),
 - `sequential-storage` (wear-levelled key-value) on `embassy-rp`'s flash driver
 - Holds: Wi-Fi credentials, device key, paired client keys, server address +
   key, time zone, app settings, alarms
-- **Flash layout:** reserve the settings sectors at the end of flash and shrink
-  `FLASH` in `memory.x`. Plan room for two app slots (A/B) now so updates over
-  the network are possible later without reflashing by hand
-- Check: `memory.x` says 2 MB; the Pico 2 W should have 4 MB
+- **Flash layout (now):** program in the first 1984 KiB, settings in the next
+  64 KiB (0x1F0000..0x200000). Only the first 2 MiB are used, which every board
+  has. Reflashing with `cargo run` leaves settings alone (picotool only writes the
+  program's sectors)
+- **Later:** two app slots (A/B) for updates over the network. Likely needs the
+  rest of flash: check whether the Pico 2 W has 4 MiB
+- **Keys** are a hash of `APP/LABEL`, so renaming an app or a setting label
+  resets that setting to its default
 
 ## Time zones
 
@@ -270,9 +284,13 @@ the clock is behind by however long the board was off.
   the alarm app comes to the front; hold D there stops a snooze
 - [x] On-device settings menu: app settings, then `SYSTEM` (time, date, UTC
   offset). Clock has `SECS` and `24H`. Not saved across reboots until flash
-- [ ] Settings in flash (`sequential-storage`), flash layout
-- [ ] `protocol/` + USB config interface
-- [ ] `cli/`: `info`, `time set`, `alarm`, `wifi set`, `flash`
+- [x] Settings in flash (`core::persist`): every menu setting plus time zone,
+  brightness, volume; written 3 s after the last change; the time every minute.
+  64 KiB at 0x1F0000 (end of the first 2 MiB)
+- [x] `protocol/` + USB config interface
+- [x] `cli/`: `info`, `settings`, `time [sync]`, `notify`, `logs`, `reboot`,
+  `bootsel` (Wi-Fi in phase 3; flashing via picotool)
+- [ ] `magicbar logs` with history from boot (device keeps recent log in RAM)
 
 ### 3. Network
 
@@ -324,3 +342,6 @@ the clock is behind by however long the board was off.
 - Apps may have small in-app edits (capture A–D while editing); one-off settings
   go in the menu
 - Sounds are note sequences in `core`; the firmware plays them on the synth
+- USB protocol: postcard + COBS framing, request/response only, CLI first
+- CLI: `magicbar settings [app] [label] [value]` doubles as list/get/set
+- No `magicbar flash` for now: picotool does it

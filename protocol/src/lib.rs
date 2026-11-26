@@ -1,0 +1,251 @@
+//! Messages between the `magicbar` CLI and the device, over USB.
+//!
+//! The device has a vendor-specific USB interface ([`INTERFACE_CLASS`] etc.) with
+//! one bulk endpoint each way. The CLI sends a [`Request`], the device answers with
+//! one [`Response`]; one at a time, never the other way round.
+//!
+//! On the wire each message is `postcard`, then COBS-encoded and ended with a `0`
+//! byte ([`encode`] / [`decode`]). COBS leaves no `0` inside the message, so a reader
+//! that loses its place (a cut-off message, a reset) is back in step at the next `0`.
+//!
+//! **Changing these types changes the wire format**: bump [`VERSION`]. The CLI asks
+//! for [`Request::Info`] first and refuses to talk to a different version.
+
+#![no_std]
+
+use serde::{Deserialize, Serialize};
+
+/// Protocol version. Bump on any change to the types below.
+pub const VERSION: u16 = 1;
+
+/// USB vendor ID the device uses (Raspberry Pi, as for pico-sdk devices).
+pub const USB_VID: u16 = 0x2e8a;
+/// USB product ID the device uses (pico-sdk CDC, which picotool recognises).
+pub const USB_PID: u16 = 0x000a;
+/// Interface class of the config interface: vendor specific.
+pub const INTERFACE_CLASS: u8 = 0xff;
+/// Interface subclass: `M` for magicbar.
+pub const INTERFACE_SUBCLASS: u8 = b'M';
+/// Interface protocol.
+pub const INTERFACE_PROTOCOL: u8 = 1;
+/// Packet size of the bulk endpoints.
+pub const MAX_PACKET: u16 = 64;
+/// Longest encoded message, including COBS overhead and the final `0`.
+pub const MAX_MESSAGE: usize = 256;
+
+/// App names, e.g. `ALARM`.
+pub type Name = heapless::String<16>;
+/// Setting labels and short values, e.g. `TIME`, `07:30`.
+pub type Label = heapless::String<10>;
+/// Notification text.
+pub type Text = heapless::String<128>;
+
+/// From the CLI to the device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Request {
+    /// Who are you? Answered with [`Response::Info`].
+    Info,
+    /// Describe setting number `n` (0, 1, 2, … until [`Response::Setting`]`(None)`).
+    Setting(u16),
+    /// Change a setting. `app` and `label` match case-insensitively.
+    Set {
+        /// e.g. `ALARM`.
+        app: Name,
+        /// e.g. `TIME`.
+        label: Label,
+        /// The new value. Must fit the setting's kind.
+        value: Value,
+    },
+    /// Set the clock: it is `unix_ms` now, in a time zone `utc_offset_min` from UTC.
+    SetTime {
+        /// Milliseconds since 1970, UTC.
+        unix_ms: i64,
+        /// Local time minus UTC, in minutes.
+        utc_offset_min: i32,
+    },
+    /// Show a notification.
+    Notify {
+        /// The message.
+        text: Text,
+        /// Its colour, RGB.
+        color: [u8; 3],
+    },
+    /// Restart (saves pending settings first). Answered before restarting.
+    Reboot,
+    /// Restart into the boot ROM's USB mode, for flashing. Answered before restarting.
+    Bootsel,
+}
+
+/// From the device to the CLI.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Response {
+    /// Answer to [`Request::Info`].
+    Info(Info),
+    /// Answer to [`Request::Setting`]: `None` past the last one.
+    Setting(Option<SettingInfo>),
+    /// The request was carried out.
+    Done,
+    /// It wasn't.
+    Error(Error),
+}
+
+/// About the device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Info {
+    /// [`VERSION`] of the device's protocol.
+    pub protocol: u16,
+    /// Firmware version, e.g. `0.1.0`.
+    pub firmware: Label,
+    /// Milliseconds since boot.
+    pub uptime_ms: u64,
+    /// The device's idea of the time, if it has one.
+    pub unix_ms: Option<i64>,
+    /// Its time zone, local time minus UTC in minutes.
+    pub utc_offset_min: i32,
+}
+
+/// One setting: where it lives, what it holds, and its value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingInfo {
+    /// e.g. `ALARM`, or `SYSTEM`.
+    pub app: Name,
+    /// e.g. `TIME`.
+    pub label: Label,
+    /// What it can hold.
+    pub kind: Kind,
+    /// Its value now.
+    pub value: Value,
+    /// The value as the device shows it, e.g. `+5:30` for a time zone.
+    pub shown: Label,
+}
+
+/// What a setting can hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    /// On or off.
+    Toggle,
+    /// One of these.
+    Choice(heapless::Vec<Label, 8>),
+    /// A whole number in `min..=max`, in steps of `step`.
+    Number {
+        /// Smallest.
+        min: i32,
+        /// Largest.
+        max: i32,
+        /// Step.
+        step: i32,
+    },
+    /// Hours and minutes.
+    Time,
+    /// A calendar date.
+    Date,
+}
+
+/// A setting's value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Value {
+    /// For [`Kind::Toggle`].
+    Toggle(bool),
+    /// For [`Kind::Choice`]: index into the options.
+    Choice(u8),
+    /// For [`Kind::Number`].
+    Number(i32),
+    /// For [`Kind::Time`].
+    Time {
+        /// `0..24`.
+        hour: u8,
+        /// `0..60`.
+        minute: u8,
+    },
+    /// For [`Kind::Date`].
+    Date {
+        /// e.g. 2026.
+        year: i16,
+        /// `1..=12`.
+        month: u8,
+        /// `1..=31`.
+        day: u8,
+    },
+}
+
+/// Why a request failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Error {
+    /// The bytes weren't a request this device understands (a version mismatch?).
+    BadRequest,
+    /// No setting with that app and label.
+    UnknownSetting,
+    /// The value doesn't fit the setting (wrong kind or out of range).
+    InvalidValue,
+}
+
+/// Encode `message` into `buf` (COBS, ending in `0`), returning the bytes to send.
+pub fn encode<'b, T: Serialize>(message: &T, buf: &'b mut [u8]) -> Result<&'b mut [u8], postcard::Error> {
+    postcard::to_slice_cobs(message, buf)
+}
+
+/// Decode one message from `frame`: the bytes up to and including the `0`. Decodes
+/// in place, so `frame` is changed.
+pub fn decode<'de, T: Deserialize<'de>>(frame: &'de mut [u8]) -> Result<T, postcard::Error> {
+    postcard::from_bytes_cobs(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+
+    fn round_trip<T: Serialize + for<'de> Deserialize<'de> + PartialEq + core::fmt::Debug>(message: T) {
+        let mut buf = [0u8; MAX_MESSAGE];
+        let frame = encode(&message, &mut buf).unwrap();
+        assert_eq!(frame.last(), Some(&0), "ends in 0");
+        assert!(!frame[..frame.len() - 1].contains(&0), "no 0 inside");
+        let back: T = decode(frame).unwrap();
+        assert_eq!(back, message);
+    }
+
+    #[test]
+    fn requests_round_trip() {
+        round_trip(Request::Info);
+        round_trip(Request::Setting(3));
+        round_trip(Request::Set {
+            app: Name::try_from("ALARM").unwrap(),
+            label: Label::try_from("TIME").unwrap(),
+            value: Value::Time { hour: 0, minute: 0 }, // zeros in the data
+        });
+        round_trip(Request::SetTime { unix_ms: 0, utc_offset_min: -330 });
+        round_trip(Request::Notify {
+            text: Text::try_from("build failed").unwrap(),
+            color: [255, 0, 0],
+        });
+    }
+
+    #[test]
+    fn largest_messages_fit() {
+        let long = || Label::try_from("ABCDEFGHIJ").unwrap();
+        round_trip(Response::Setting(Some(SettingInfo {
+            app: Name::try_from("ABCDEFGHIJKLMNOP").unwrap(),
+            label: long(),
+            kind: Kind::Choice((0..8).map(|_| long()).collect()),
+            value: Value::Date { year: 2026, month: 12, day: 31 },
+            shown: long(),
+        })));
+        round_trip(Request::Notify {
+            text: Text::try_from("x".repeat(128).as_str()).unwrap(),
+            color: [0, 0, 0],
+        });
+        round_trip(Response::Info(Info {
+            protocol: VERSION,
+            firmware: long(),
+            uptime_ms: u64::MAX,
+            unix_ms: Some(i64::MIN),
+            utc_offset_min: i32::MIN,
+        }));
+    }
+
+    #[test]
+    fn garbage_is_an_error_not_a_panic() {
+        let mut junk = [7u8, 200, 13, 0];
+        assert!(decode::<Request>(&mut junk).is_err());
+    }
+}

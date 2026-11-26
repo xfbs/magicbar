@@ -79,6 +79,21 @@ pub enum Value {
 const YEARS: (i32, i32) = (2000, 2099);
 
 impl Value {
+    /// Whether this value is the right shape for `kind` (and in range), e.g. before
+    /// putting back a saved value.
+    pub fn fits(&self, kind: &Kind) -> bool {
+        match (self, kind) {
+            (Value::Toggle(_), Kind::Toggle) => true,
+            (Value::Choice(i), Kind::Choice(options)) => *i < options.len(),
+            (Value::Number(n), Kind::Number { min, max, .. }) => (*min..=*max).contains(n),
+            (Value::Time { hour, minute }, Kind::Time) => *hour < 24 && *minute < 60,
+            (Value::Date { year, month, day }, Kind::Date) => {
+                (1..=12).contains(month) && *day >= 1 && *day <= days_in_month(*year, *month)
+            }
+            _ => false,
+        }
+    }
+
     /// How many fields the editor steps through.
     pub fn fields(&self) -> u8 {
         match self {

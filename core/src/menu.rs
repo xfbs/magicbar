@@ -53,7 +53,7 @@ const SYSTEM: &[Setting] = &[
 ];
 
 /// Minutes from UTC as `+1`, `-3:30`, `+5:45`, `0`.
-fn format_utc_offset(minutes: i32) -> Text {
+pub(crate) fn format_utc_offset(minutes: i32) -> Text {
     let mut out = Text::new();
     let sign = if minutes < 0 { '-' } else { '+' };
     let (h, m) = (minutes.abs() / 60, minutes.abs() % 60);

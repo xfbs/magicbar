@@ -1,5 +1,7 @@
 MEMORY {
-    FLASH : ORIGIN = 0x10000000, LENGTH = 2048K
+    /* The first 2 MiB, minus the last 64 KiB: settings live there (see STORAGE in
+       src/main.rs). 2 MiB because that works on any board; the Pico 2 W may have more. */
+    FLASH : ORIGIN = 0x10000000, LENGTH = 2048K - 64K
     RAM   : ORIGIN = 0x20000000, LENGTH = 512K
 }
 

@@ -28,6 +28,9 @@ cortex-m-rt = "0.7.7"
 log = "0.4"
 panic-halt = "1.0.0"
 static_cell = "2.1.1"
+embassy-embedded-hal = "0.6"
+magicbar-protocol = { version = "0.1.0", path = "../protocol" }
+embassy-sync = "0.8"
 
 [profile.release]
 debug = 2

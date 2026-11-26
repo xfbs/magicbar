@@ -13,6 +13,7 @@ use embedded_graphics::{prelude::*, primitives::Rectangle};
 
 use crate::app::{Alert, App, Ctx};
 use crate::input::{Button, Event, Press};
+use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::sound::Sound;
 use crate::text;
 use crate::{Framebuffer, HEIGHT, Rgb888, WIDTH};
@@ -73,9 +74,46 @@ impl Timer {
     }
 }
 
+const SETTINGS: &[Setting] = &[Setting {
+    label: "MINS",
+    kind: Kind::Number {
+        min: 1,
+        max: MAX_MIN as i32,
+        step: 1,
+        format: format_number,
+    },
+}];
+
+fn format_number(n: i32) -> Text {
+    let mut out = Text::new();
+    let _ = core::fmt::write(&mut out, format_args!("{n}"));
+    out
+}
+
+/// The duration, also editable in the app (hold D). In the menu so it is saved.
+impl Settings for Timer {
+    fn list(&self) -> &'static [Setting] {
+        SETTINGS
+    }
+
+    fn get(&self, _index: usize) -> Value {
+        Value::Number(self.minutes as i32)
+    }
+
+    fn set(&mut self, _index: usize, value: Value) {
+        if let Value::Number(n) = value {
+            self.minutes = n.clamp(1, MAX_MIN as i32) as u32;
+        }
+    }
+}
+
 impl App for Timer {
     fn name(&self) -> &str {
         "TIMER"
+    }
+
+    fn settings(&mut self) -> Option<&mut dyn Settings> {
+        Some(self)
     }
 
     fn captures_input(&self) -> bool {

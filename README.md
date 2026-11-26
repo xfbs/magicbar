@@ -27,11 +27,11 @@ The simulator maps keys to the board's buttons (see `simulator/src/main.rs`).
 
 | Board       | Simulator      | Does                                              |
 | ----------- | -------------- | ------------------------------------------------- |
-| A / B       | `A` / `B`      | previous / next app (Clock, Status, Life)         |
-| C           | `C`            | app action (Clock: date); hold for the menu (stub) |
-| D           | `D`            | app action; closes the menu                       |
+| A / B       | `A` / `B`      | previous / next app (Clock, Timer, Status, Life)  |
+| C           | `C`            | app action (Clock: date, Timer: start/pause); hold for the menu |
+| D           | `D`            | app action (Timer: reset; hold to edit); back / close in the menu |
 | SLEEP       | `S`            | for now: sends a test notification (C dismisses)  |
 | BRIGHT+ / − | Up / Down      | brightness (hold to ramp)                         |
-| VOL±        | `+` / `-`      | – (events only, logged)                           |
+| VOL±        | `+` / `-`      | volume (board only; the simulator prints notes)   |
 
 See `PLAN.md` for where this is going.

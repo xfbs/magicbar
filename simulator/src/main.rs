@@ -13,8 +13,9 @@
 use std::time::Instant;
 
 use magicbar_core::app::Manager;
-use magicbar_core::apps::{clock::Clock, life::Life, status::Status};
+use magicbar_core::apps::{clock::Clock, life::Life, status::Status, timer::Timer};
 use magicbar_core::input::{Button, Buttons, Press};
+use magicbar_core::sound::Player;
 use magicbar_core::{Framebuffer, HEIGHT, Rgb888, RgbColor, WIDTH};
 use minifb::{Key, Window, WindowOptions};
 
@@ -50,9 +51,12 @@ fn main() {
     let start = Instant::now();
     let mut buttons = Buttons::new();
     let mut clock = Clock::new();
+    let mut timer = Timer::new();
     let mut status = Status::new();
     let mut life = Life::new(std::process::id());
-    let mut manager = Manager::new([&mut clock, &mut status, &mut life], 0);
+    let mut manager = Manager::new([&mut clock, &mut timer, &mut status, &mut life], 0);
+    // No audio: notes are printed instead.
+    let mut player = Player::new();
     // The Mac's clock and time zone stand in for the CLI / server.
     let local = chrono::Local::now();
     manager.clock_mut().set(0, local.timestamp_millis());
@@ -79,6 +83,10 @@ fn main() {
         });
 
         manager.render(now_ms, &buttons, &mut fb);
+        if let Some(sound) = manager.take_sound() {
+            player.start(sound, now_ms);
+        }
+        player.poll(now_ms, |play| println!("♪ {} Hz, {} ms (voice {})", play.note.freq_hz, play.note.length_ms, play.voice));
         draw_leds(&fb, brightness, &mask, &mut pixels);
         window.update_with_buffer(&pixels, w, h).expect("draw window");
     }

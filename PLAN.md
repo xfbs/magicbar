@@ -141,6 +141,12 @@ Presses are events (`core::input`): `Down` → `Short` or `Long` → `Repeat`…
   presses nothing above it used. Once something uses a press, it also gets the
   rest of it (repeats, release), so nothing stray leaks underneath
 - **Apps get** C short presses and all of D. A/B and long C belong to the manager
+- **Small in-app edits are fine** (e.g. the timer's duration: hold D, A/B, C to
+  save, D to cancel). While editing, the app captures all of A–D. Settings that
+  you set once still go in the menu
+- **Apps run in the background:** every app is ticked every frame. An app can
+  raise an alert, shown as a notification whose sound repeats every 5 s (for at
+  most a minute) until dismissed
 - **Apps describe their settings; they don't draw menus.** The shared menu
   draws and edits them:
 
@@ -148,8 +154,10 @@ Presses are events (`core::input`): `Down` → `Short` or `Long` → `Repeat`…
   fn settings(&self) -> &[Setting]; // Toggle("24H"), Choice("DATE", &["OFF", "DMY"]), Time("WAKE")
   ```
 
-- **Open:** a 3×5 font would fit two lines of about 13 characters, useful for
-  menus. Try it in the simulator; it may be too small to read from a distance
+- **Menu screens:** browsing shows `LABEL  VALUE` on one line of the 5×8 font
+  (10 characters), with position dots on the bottom row. Labels must fit:
+  label + space + widest value ≤ 10, checked by tests. Toggles flip on C; other
+  values open a large editor (A/B change, C next field / save, D cancel)
 
 ## Setup and pairing
 
@@ -247,9 +255,11 @@ the clock is behind by however long the board was off.
 - [x] Clock app: `HH:MM:SS`, date on C. Time from the build (board) or the
   Mac (simulator) until the CLI can set it
 - [ ] Time zones with daylight saving (POSIX TZ); fixed UTC offset for now
-- [ ] Timer app
+- [x] Timer app: C start/pause, D reset, hold D to edit the duration with A/B.
+  Chimes in the background (first sound: synth notes from `core::sound`)
 - [ ] Alarm app with sound, snooze, dismiss
-- [ ] On-device settings menu
+- [x] On-device settings menu: app settings, then `SYSTEM` (time, date, UTC
+  offset). Clock has `SECS` and `24H`. Not saved across reboots until flash
 - [ ] Settings in flash (`sequential-storage`), flash layout
 - [ ] `protocol/` + USB config interface
 - [ ] `cli/`: `info`, `time set`, `alarm`, `wifi set`, `flash`
@@ -301,3 +311,6 @@ the clock is behind by however long the board was off.
   so the simulator runs them. `scene` became `core`
 - Flows: A/B/C/D = prev/next/OK/back everywhere, direct A/B app switching,
   hold C for the menu, apps declare settings and a shared menu edits them
+- Apps may have small in-app edits (capture A–D while editing); one-off settings
+  go in the menu
+- Sounds are note sequences in `core`; the firmware plays them on the synth

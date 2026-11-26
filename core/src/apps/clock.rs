@@ -1,49 +1,80 @@
-//! Clock: the time as `HH:MM:SS`. C shows the date for a few seconds.
+//! Clock: the time as `HH:MM:SS` (or `HH:MM`). C shows the date for a few seconds.
 //!
 //! Until the time is set, shows blinking dashes.
-
-use embedded_graphics::prelude::Point;
+//!
+//! Settings: `SECS` (show seconds), `24H` (off: 12-hour, no AM/PM).
 
 use crate::app::{App, Ctx};
 use crate::input::{Button, Event, Press};
-use crate::text::{self, FONT, SMALL_FONT};
-use crate::{Framebuffer, Rgb888, WIDTH};
+use crate::settings::{Kind, Setting, Settings, Value};
+use crate::text::{self, SMALL_FONT};
+use crate::{Framebuffer, Rgb888};
 
 /// How long the date stays up after pressing C.
 const DATE_MS: u64 = 3000;
 /// Warm white: easy on the eyes on a desk.
 const COLOR: Rgb888 = Rgb888::new(255, 170, 60);
-/// Top of the time's character cells. In the 6×10 font digits start one row below
-/// the cell top and are 7 rows tall, so they cover rows 2..=8: centred.
-const TIME_Y: i32 = 1;
-/// Colon dots, relative to `TIME_Y`: either side of the digits' middle row.
-const COLON_DY: [i32; 2] = [3, 5];
-/// From one digit pair to the next: two 6-pixel cells plus 4 columns for the colon
-/// (blank, blank, dot, blank, counting the cell's own spacing column).
-const PAIR_STRIDE: i32 = 16;
-/// Width of `HH:MM:SS` drawn this way (the last cell's spacing column not counted).
-const TIME_WIDTH: i32 = 2 * PAIR_STRIDE + 11;
 /// Top of the date's cells. 5×8 capitals cover rows 3..=8, sharing the time's
 /// bottom row so switching between them doesn't jump.
 const DATE_Y: i32 = 2;
 
 /// The clock app.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Clock {
     /// Show the date until then (ms since boot).
     date_until_ms: u64,
+    seconds: bool,
+    hour24: bool,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Clock {
-    /// A clock showing the time.
+    /// A 24-hour clock with seconds.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            date_until_ms: 0,
+            seconds: true,
+            hour24: true,
+        }
+    }
+}
+
+const SETTINGS: &[Setting] = &[
+    Setting { label: "SECS", kind: Kind::Toggle },
+    Setting { label: "24H", kind: Kind::Toggle },
+];
+
+impl Settings for Clock {
+    fn list(&self) -> &'static [Setting] {
+        SETTINGS
+    }
+
+    fn get(&self, index: usize) -> Value {
+        Value::Toggle(if index == 0 { self.seconds } else { self.hour24 })
+    }
+
+    fn set(&mut self, index: usize, value: Value) {
+        if let Value::Toggle(on) = value {
+            match index {
+                0 => self.seconds = on,
+                _ => self.hour24 = on,
+            }
+        }
     }
 }
 
 impl App for Clock {
     fn name(&self) -> &str {
         "CLOCK"
+    }
+
+    fn settings(&mut self) -> Option<&mut dyn Settings> {
+        Some(self)
     }
 
     fn shown(&mut self, _ctx: &Ctx) {
@@ -60,7 +91,8 @@ impl App for Clock {
         let Some(t) = ctx.local_time() else {
             // Not set: blink, like a microwave after a power cut.
             if ctx.now_ms % 1000 < 500 {
-                draw_pairs(["--", "--", "--"], fb);
+                let groups: &[&str] = if self.seconds { &["--", "--", "--"] } else { &["--", "--"] };
+                let Ok(()) = text::draw_digit_groups(groups, COLOR, fb);
             }
             return;
         };
@@ -70,26 +102,15 @@ impl App for Clock {
             let _ = core::fmt::write(&mut line, format_args!("{} {} {}", t.weekday_name(), t.day, t.month_name()));
             let Ok(()) = text::draw_centered_in(&SMALL_FONT, &line, COLOR, 0, DATE_Y, fb);
         } else {
-            let mut pairs: [heapless::String<2>; 3] = Default::default();
-            for (pair, value) in pairs.iter_mut().zip([t.hour, t.minute, t.second]) {
-                let _ = core::fmt::write(pair, format_args!("{value:02}"));
-            }
-            draw_pairs(pairs.each_ref().map(|p| p.as_str()), fb);
-        }
-    }
-}
-
-/// Three two-character groups as `AA:BB:CC`, centred, with single-pixel colons
-/// (the font's own colon is a heavy blob).
-fn draw_pairs(pairs: [&str; 3], fb: &mut Framebuffer) {
-    let x0 = (WIDTH as i32 - TIME_WIDTH) / 2;
-    for (i, pair) in pairs.into_iter().enumerate() {
-        let x = x0 + i as i32 * PAIR_STRIDE;
-        let Ok(()) = text::draw_in(&FONT, pair, COLOR, Point::new(x, TIME_Y), fb);
-        if i < 2 {
-            for dy in COLON_DY {
-                fb.set((x + 13) as usize, (TIME_Y + dy) as usize, COLOR);
-            }
+            let hour = if self.hour24 {
+                t.hour
+            } else {
+                // 0 → 12, 13 → 1.
+                (t.hour + 11) % 12 + 1
+            };
+            let [h, m, s] = [hour, t.minute, t.second].map(|v| text::two_digits(v.into()));
+            let groups: &[&str] = if self.seconds { &[&h, &m, &s] } else { &[&h, &m] };
+            let Ok(()) = text::draw_digit_groups(groups, COLOR, fb);
         }
     }
 }
@@ -146,13 +167,31 @@ mod tests {
     }
 
     #[test]
+    fn settings_change_the_display() {
+        let wall = set_clock(); // 22:13:20
+        let mut clock = Clock::new();
+        let full = draw(&mut clock, &wall, 0);
+        clock.set(0, Value::Toggle(false));
+        let no_secs = draw(&mut clock, &wall, 0);
+        assert!(no_secs.lit_count() < full.lit_count());
+        clock.set(1, Value::Toggle(false));
+        let twelve = draw(&mut clock, &wall, 0);
+        println!("{}", twelve.to_ascii());
+        assert_ne!(twelve, no_secs, "22 → 10");
+        for s in SETTINGS {
+            assert!(crate::settings::fits(s), "{}", s.label);
+        }
+    }
+
+    #[test]
     fn widest_date_fits() {
-        assert!(text::width_in(&SMALL_FONT, "WED 30 SEP") <= WIDTH as i32);
+        assert!(text::width_in(&SMALL_FONT, "WED 30 SEP") <= crate::WIDTH as i32);
     }
 
     #[test]
     fn time_is_centred() {
         let fb = draw(&mut Clock::new(), &set_clock(), 0);
+        use crate::WIDTH;
         let lit_columns: Vec<usize> = (0..WIDTH).filter(|&x| (0..crate::HEIGHT).any(|y| fb.pixel(x, y) != Rgb888::new(0, 0, 0))).collect();
         let (first, last) = (lit_columns[0], *lit_columns.last().unwrap());
         assert!((first as i32 - (WIDTH - 1 - last) as i32).abs() <= 1, "margins {first} and {}", WIDTH - 1 - last);

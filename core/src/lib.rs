@@ -10,6 +10,7 @@
 //! - [`input`]: raw button states into presses, long presses and repeats
 //! - [`app`]: the `App` trait, and the manager (switching, menu, notifications)
 //! - [`apps`]: the built-in apps
+//! - [`settings`], [`menu`]: what apps let you change, and the menu that changes it
 //! - [`time`]: wall clock and calendar
 //! - [`scene`], [`text`]: drawing helpers
 #![cfg_attr(not(test), no_std)]
@@ -18,7 +19,10 @@ pub mod app;
 pub mod apps;
 mod framebuffer;
 pub mod input;
+pub mod menu;
 pub mod scene;
+pub mod settings;
+pub mod sound;
 pub mod text;
 pub mod time;
 

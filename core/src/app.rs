@@ -3,13 +3,18 @@
 //! Input goes through the manager in a fixed order (see `PLAN.md`, Flows):
 //!
 //! 1. **Notification** showing: C dismisses it, every other press is swallowed
-//! 2. **Menu** open: D closes it (the menu itself is a stub for now)
+//! 2. **Menu** open: everything goes to the [menu](crate::menu)
 //! 3. **App view**: A / B switch apps, holding C opens the menu, and everything else
-//!    on A–D goes to the app: C (short) and D (all presses)
+//!    on A–D goes to the app: C (short) and D (all presses). While an app
+//!    [captures input](App::captures_input) (e.g. editing a value), it gets all of A–D
 //!
 //! Once the manager or an overlay uses a press, the rest of that press (repeats, the
 //! release) is swallowed too, so closing something never leaks a stray `Up` into the
 //! app underneath.
+//!
+//! Every app is [ticked](App::tick) every frame, visible or not, so a timer can go off
+//! in the background. What it raises becomes a notification, with a sound that
+//! repeats until dismissed; the hardware side plays [`Manager::take_sound`].
 //!
 //! Side buttons (sleep, volume, brightness) are ignored here; the hardware side
 //! handles them.
@@ -17,6 +22,9 @@
 use embedded_graphics::{prelude::*, primitives::Rectangle};
 
 use crate::input::{Button, Buttons, Event, Press};
+use crate::menu::{self, Menu, Outcome, Sources};
+use crate::settings::Settings;
+use crate::sound::Sound;
 use crate::text::{self, Marquee};
 use crate::time::{DateTime, WallClock};
 use crate::{Framebuffer, HEIGHT, Rgb888, WIDTH};
@@ -45,23 +53,56 @@ pub trait App {
     /// The app became visible.
     fn shown(&mut self, _ctx: &Ctx) {}
 
-    /// A button event meant for the app: C short presses, and all of D.
+    /// A button event meant for the app: C short presses, and all of D. Everything on
+    /// A–D while [`captures_input`](Self::captures_input) is true.
     fn handle(&mut self, _event: Event, _ctx: &Ctx) {}
+
+    /// The app's settings, shown first in the menu. Usually `Some(self)`.
+    fn settings(&mut self) -> Option<&mut dyn Settings> {
+        None
+    }
+
+    /// Whether the app wants all of A–D right now, e.g. while editing a value with
+    /// A / B. App switching and the menu are off meanwhile, so release it promptly.
+    fn captures_input(&self) -> bool {
+        false
+    }
+
+    /// Called every frame for every app, visible or not. Return an alert to interrupt
+    /// whatever is showing (e.g. a timer that ran out).
+    fn tick(&mut self, _ctx: &Ctx) -> Option<Alert> {
+        None
+    }
 
     /// Draw the app. `fb` is black when this is called.
     fn render(&mut self, ctx: &Ctx, fb: &mut Framebuffer);
 }
 
+/// Something an app raises from [`App::tick`]: shown as a notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Alert {
+    /// The message.
+    pub text: &'static str,
+    /// Its colour.
+    pub color: Rgb888,
+    /// Played when it shows, and repeated until dismissed.
+    pub sound: Option<Sound>,
+}
+
 /// How long the app name stays up after switching.
 pub const NAME_MS: u64 = 1000;
-/// How long the name takes to slide in.
-pub const SLIDE_MS: u64 = 150;
+/// How long the swipe takes: the old screen slides out as the new name slides in.
+pub const SLIDE_MS: u64 = 250;
 /// The menu closes after this long without a press.
 pub const MENU_TIMEOUT_MS: u64 = 30_000;
 /// After this long without a press, go back to the home app (the first one).
 pub const IDLE_HOME_MS: u64 = 5 * 60_000;
 /// Notifications waiting at most; the oldest is dropped when full.
 pub const MAX_NOTIFICATIONS: usize = 8;
+/// A notification's sound repeats this often while it shows…
+pub const SOUND_REPEAT_MS: u64 = 5000;
+/// …this many times at most (about a minute), then it stays quiet.
+pub const SOUND_REPEATS: u8 = 12;
 
 /// Progress below which the hold bar is not drawn, so short presses don't flash it
 /// (about 150 ms of a 700 ms hold).
@@ -73,12 +114,51 @@ enum Mode {
     Menu,
 }
 
-/// An app switch in progress: the new app's name slides in, then the app shows.
-#[derive(Clone, Copy, Debug)]
+/// An app switch in progress: what was on screen swipes out, the new app's name
+/// swipes in, stays a moment, then the app shows.
+#[derive(Clone, Debug)]
 struct Switch {
     started_ms: u64,
-    /// Slides in from the right (next) or the left (previous).
+    /// The name comes in from the right (next app) or the left (previous).
     from_right: bool,
+    /// The screen when the switch started, to swipe out.
+    from: Framebuffer,
+}
+
+/// How far a swipe has got at `elapsed` ms, `0..=WIDTH` pixels, easing out (fast
+/// start, gentle stop).
+fn swipe_offset(elapsed: u64) -> i32 {
+    let t = elapsed.min(SLIDE_MS) * 1000 / SLIDE_MS; // 0..=1000
+    let rest = 1000 - t;
+    let eased = 1000 - rest * rest * rest / 1_000_000; // ease-out cubic
+    (WIDTH as u64 * eased / 1000) as i32
+}
+
+/// A notification waiting or showing.
+#[derive(Clone, Debug)]
+struct Notification {
+    marquee: Marquee,
+    sound: Option<Sound>,
+    sounds_left: u8,
+    next_sound_ms: u64,
+}
+
+/// Queue a notification, dropping the oldest when full.
+fn push_notification(
+    queue: &mut heapless::Deque<Notification, MAX_NOTIFICATIONS>,
+    text: &str,
+    color: Rgb888,
+    sound: Option<Sound>,
+) {
+    if queue.is_full() {
+        queue.pop_front();
+    }
+    let _ = queue.push_back(Notification {
+        marquee: Marquee::new(text, color),
+        sound,
+        sounds_left: if sound.is_some() { SOUND_REPEATS } else { 0 },
+        next_sound_ms: 0,
+    });
 }
 
 /// Owns the apps and decides what is on screen.
@@ -87,8 +167,13 @@ pub struct Manager<'a, const N: usize> {
     current: usize,
     mode: Mode,
     switch: Option<Switch>,
-    notifications: heapless::Deque<Marquee, MAX_NOTIFICATIONS>,
+    notifications: heapless::Deque<Notification, MAX_NOTIFICATIONS>,
+    /// Sound for the hardware side to play next.
+    sound: Option<Sound>,
     last_input_ms: u64,
+    menu: Menu,
+    /// What `render` drew last, for swiping it out.
+    last_frame: Framebuffer,
     /// Buttons whose current press was used up; ignored until released.
     swallowed: [bool; 4],
     clock: WallClock,
@@ -104,7 +189,10 @@ impl<'a, const N: usize> Manager<'a, N> {
             mode: Mode::App,
             switch: None,
             notifications: heapless::Deque::new(),
+            sound: None,
             last_input_ms: now_ms,
+            menu: Menu::new(),
+            last_frame: Framebuffer::new(),
             swallowed: [false; 4],
             clock: WallClock::new(),
         };
@@ -139,10 +227,17 @@ impl<'a, const N: usize> Manager<'a, N> {
 
     /// Show a notification over everything until it is dismissed with C.
     pub fn notify(&mut self, text: &str, color: Rgb888) {
-        if self.notifications.is_full() {
-            self.notifications.pop_front();
-        }
-        let _ = self.notifications.push_back(Marquee::new(text, color));
+        push_notification(&mut self.notifications, text, color, None);
+    }
+
+    /// Like [`notify`](Self::notify), with a sound that repeats until dismissed.
+    pub fn notify_with_sound(&mut self, text: &str, color: Rgb888, sound: Sound) {
+        push_notification(&mut self.notifications, text, color, Some(sound));
+    }
+
+    /// A sound to play now, if any. Call every frame, after [`render`](Self::render).
+    pub fn take_sound(&mut self) -> Option<Sound> {
+        self.sound.take()
     }
 
     /// Route a button event (see the module docs for the order).
@@ -178,10 +273,18 @@ impl<'a, const N: usize> Manager<'a, N> {
 
         match self.mode {
             Mode::Menu => {
-                if event == (Event { button: Button::D, press: Press::Short }) {
+                let mut system = menu::System { clock: &mut self.clock, now_ms };
+                let mut sources = Sources {
+                    app: self.apps[self.current].settings(),
+                    system: &mut system,
+                };
+                if self.menu.handle(event, &mut sources) == Outcome::Close {
                     swallow();
                     self.mode = Mode::App;
                 }
+            }
+            Mode::App if self.apps[self.current].captures_input() => {
+                self.apps[self.current].handle(event, &Ctx { now_ms, clock: &self.clock });
             }
             Mode::App => match (event.button, event.press) {
                 (Button::A, Press::Short) => self.switch_by(N - 1, false, now_ms),
@@ -190,6 +293,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                 (Button::C, Press::Long) => {
                     swallow();
                     self.mode = Mode::Menu;
+                    self.menu = Menu::new();
                 }
                 _ => self.apps[self.current].handle(event, &Ctx { now_ms, clock: &self.clock }),
             },
@@ -204,12 +308,18 @@ impl<'a, const N: usize> Manager<'a, N> {
         self.switch = Some(Switch {
             started_ms: now_ms,
             from_right,
+            from: self.last_frame.clone(),
         });
         self.apps[self.current].shown(&Ctx { now_ms, clock: &self.clock });
     }
 
     /// Draw the screen at `now_ms`. `buttons` is for the hold-C progress bar.
     pub fn render(&mut self, now_ms: u64, buttons: &Buttons, fb: &mut Framebuffer) {
+        self.draw(now_ms, buttons, fb);
+        self.last_frame.clone_from(fb);
+    }
+
+    fn draw(&mut self, now_ms: u64, buttons: &Buttons, fb: &mut Framebuffer) {
         let idle = now_ms.saturating_sub(self.last_input_ms);
         if self.mode == Mode::Menu && idle >= MENU_TIMEOUT_MS {
             self.mode = Mode::App;
@@ -221,30 +331,54 @@ impl<'a, const N: usize> Manager<'a, N> {
             self.apps[0].shown(&Ctx { now_ms, clock: &self.clock });
         }
 
+        let ctx = Ctx { now_ms, clock: &self.clock };
+        for app in self.apps.iter_mut() {
+            if let Some(alert) = app.tick(&ctx) {
+                push_notification(&mut self.notifications, alert.text, alert.color, alert.sound);
+            }
+        }
+
         let Ok(()) = fb.clear(Rgb888::BLACK);
-        if let Some(notification) = self.notifications.front_mut() {
-            let Ok(_) = notification.render(now_ms, true, fb);
+        if let Some(n) = self.notifications.front_mut() {
+            if let Some(sound) = n.sound
+                && n.sounds_left > 0
+                && now_ms >= n.next_sound_ms
+            {
+                self.sound = Some(sound);
+                n.sounds_left -= 1;
+                n.next_sound_ms = now_ms + SOUND_REPEAT_MS;
+            }
+            let Ok(_) = n.marquee.render(now_ms, true, fb);
             return;
         }
 
         match self.mode {
             Mode::Menu => {
-                let Ok(()) = text::draw_centered("MENU", Rgb888::WHITE, 0, fb);
+                let mut system = menu::System { clock: &mut self.clock, now_ms };
+                let mut sources = Sources {
+                    app: self.apps[self.current].settings(),
+                    system: &mut system,
+                };
+                self.menu.render(now_ms, &mut sources, fb);
             }
             Mode::App => {
-                match self.switch {
+                match &self.switch {
                     Some(s) if now_ms.saturating_sub(s.started_ms) < NAME_MS => {
-                        let left = SLIDE_MS.saturating_sub(now_ms.saturating_sub(s.started_ms));
-                        let dx = (WIDTH as u64 * left / SLIDE_MS) as i32;
-                        let dx = if s.from_right { dx } else { -dx };
-                        let Ok(()) = text::draw_centered(self.apps[self.current].name(), Rgb888::WHITE, dx, fb);
+                        let offset = swipe_offset(now_ms.saturating_sub(s.started_ms));
+                        // Next: everything moves left. Previous: everything moves right.
+                        let dir = if s.from_right { -1 } else { 1 };
+                        fb.blit(&s.from, dir * offset);
+                        let name_dx = -dir * (WIDTH as i32 - offset);
+                        let Ok(()) = text::draw_centered(self.apps[self.current].name(), Rgb888::WHITE, name_dx, fb);
                     }
                     _ => {
                         self.switch = None;
                         self.apps[self.current].render(&Ctx { now_ms, clock: &self.clock }, fb);
                     }
                 }
-                if let Some(progress) = buttons.hold_progress(Button::C, now_ms) {
+                if !self.apps[self.current].captures_input()
+                    && let Some(progress) = buttons.hold_progress(Button::C, now_ms)
+                {
                     draw_hold_bar(progress, fb);
                 }
             }
@@ -360,6 +494,44 @@ mod tests {
     }
 
     #[test]
+    fn swipe_moves_the_old_screen_out_and_the_name_in() {
+        let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("YY", Rgb888::GREEN));
+        let mut m = Manager::new([&mut x, &mut y], 0);
+        screen(&mut m, 0); // all red
+        short(&mut m, Button::B, 100);
+
+        // Part way: red still on the left, gone from the right where the name comes in.
+        let mid = screen(&mut m, 100 + SLIDE_MS / 4);
+        assert_eq!(mid.pixel(0, 0), Rgb888::RED);
+        assert_eq!(mid.pixel(WIDTH - 1, 0), Rgb888::BLACK);
+
+        // Done: no red left, just the name.
+        let done = screen(&mut m, 100 + SLIDE_MS);
+        assert!(done.pixels().iter().flatten().all(|&p| p != Rgb888::RED));
+        assert!(done.pixels().iter().flatten().any(|&p| p == Rgb888::WHITE));
+    }
+
+    #[test]
+    fn swipe_back_goes_the_other_way() {
+        let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
+        let mut m = Manager::new([&mut x, &mut y], 0);
+        screen(&mut m, 0);
+        short(&mut m, Button::A, 100);
+        let mid = screen(&mut m, 100 + SLIDE_MS / 4);
+        assert_eq!(mid.pixel(0, 0), Rgb888::BLACK, "red moved right");
+        assert_eq!(mid.pixel(WIDTH - 1, 0), Rgb888::RED);
+    }
+
+    #[test]
+    fn swipe_eases_out() {
+        assert_eq!(swipe_offset(0), 0);
+        assert_eq!(swipe_offset(SLIDE_MS), WIDTH as i32);
+        assert_eq!(swipe_offset(SLIDE_MS * 2), WIDTH as i32);
+        let quarter = swipe_offset(SLIDE_MS / 4);
+        assert!(quarter > WIDTH as i32 / 4, "fast start: {quarter}");
+    }
+
+    #[test]
     fn c_short_and_d_go_to_the_app() {
         let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
         let mut m = Manager::new([&mut x, &mut y], 0);
@@ -436,6 +608,120 @@ mod tests {
         assert_eq!(m.current_name(), "Y");
         screen(&mut m, IDLE_HOME_MS);
         assert_eq!(m.current_name(), "X");
+    }
+
+    /// Captures input while `capturing`; raises an alert at `alert_at`.
+    struct Special {
+        capturing: bool,
+        alert_at: Option<u64>,
+        events: Vec<Event>,
+    }
+
+    impl App for Special {
+        fn name(&self) -> &str {
+            "S"
+        }
+        fn captures_input(&self) -> bool {
+            self.capturing
+        }
+        fn handle(&mut self, event: Event, _: &Ctx) {
+            self.events.push(event);
+        }
+        fn tick(&mut self, ctx: &Ctx) -> Option<Alert> {
+            match self.alert_at {
+                Some(at) if ctx.now_ms >= at => {
+                    self.alert_at = None;
+                    Some(Alert { text: "ALERT", color: Rgb888::WHITE, sound: Some(Sound::Chime) })
+                }
+                _ => None,
+            }
+        }
+        fn render(&mut self, _: &Ctx, _: &mut Framebuffer) {}
+    }
+
+    #[test]
+    fn capturing_app_gets_a_b_and_long_c() {
+        let mut s = Special { capturing: true, alert_at: None, events: Vec::new() };
+        let mut x = Rec::new("X", Rgb888::RED);
+        let mut m = Manager::new([&mut s, &mut x], 0);
+        m.handle(ev(Button::B, Press::Short), 0);
+        m.handle(ev(Button::C, Press::Long), 0);
+        assert_eq!(m.current_name(), "S", "no switch");
+        assert!(!m.in_menu(), "no menu");
+        drop(m);
+        assert_eq!(s.events.len(), 2);
+    }
+
+    #[test]
+    fn background_app_alerts_with_repeating_sound() {
+        let mut x = Rec::new("X", Rgb888::RED);
+        let mut s = Special { capturing: false, alert_at: Some(1000), events: Vec::new() };
+        let mut m = Manager::new([&mut x, &mut s], 0);
+        screen_of(&mut m, 999);
+        assert_eq!(m.notification_count(), 0);
+
+        screen_of(&mut m, 1000);
+        assert_eq!(m.notification_count(), 1, "alert from the app not showing");
+        assert_eq!(m.take_sound(), Some(Sound::Chime));
+        assert_eq!(m.take_sound(), None, "taken");
+
+        screen_of(&mut m, 1000 + SOUND_REPEAT_MS - 1);
+        assert_eq!(m.take_sound(), None);
+        screen_of(&mut m, 1000 + SOUND_REPEAT_MS);
+        assert_eq!(m.take_sound(), Some(Sound::Chime), "repeats");
+
+        let mut plays = 2;
+        for i in 2..SOUND_REPEATS as u64 + 5 {
+            screen_of(&mut m, 1000 + i * SOUND_REPEAT_MS);
+            plays += usize::from(m.take_sound().is_some());
+        }
+        assert_eq!(plays, SOUND_REPEATS as usize, "gives up eventually");
+
+        m.handle(ev(Button::C, Press::Short), 100_000);
+        screen_of(&mut m, 200_000);
+        assert_eq!(m.take_sound(), None, "dismissed: quiet");
+    }
+
+    fn screen_of<const N: usize>(m: &mut Manager<'_, N>, now: u64) -> Framebuffer {
+        let mut fb = Framebuffer::new();
+        m.render(now, &Buttons::new(), &mut fb);
+        fb
+    }
+
+    #[test]
+    fn menu_end_to_end_with_the_clock() {
+        use crate::apps::clock::Clock;
+        let mut clock = Clock::new();
+        let mut x = Rec::new("X", Rgb888::RED);
+        let mut m = Manager::new([&mut clock, &mut x], 0);
+
+        m.handle(ev(Button::C, Press::Down), 0);
+        m.handle(ev(Button::C, Press::Long), 700);
+        m.handle(ev(Button::C, Press::Up), 800);
+        assert!(m.in_menu());
+
+        // SECS is first: flip it off.
+        for press in [Press::Down, Press::Short, Press::Up] {
+            m.handle(ev(Button::C, press), 1000);
+        }
+        // B, B → SYSTEM; C opens it; C edits TIME; B → 01 h; C, C saves.
+        let presses = [Button::B, Button::B, Button::C, Button::C, Button::B, Button::C, Button::C];
+        for button in presses {
+            for press in [Press::Down, Press::Short, Press::Up] {
+                m.handle(ev(button, press), 2000);
+            }
+        }
+        // D, D: back to main, then close.
+        for _ in 0..2 {
+            for press in [Press::Down, Press::Short, Press::Up] {
+                m.handle(ev(Button::D, press), 3000);
+            }
+        }
+        assert!(!m.in_menu());
+        let t = m.clock().local(2000).expect("time set from the menu");
+        assert_eq!((t.hour, t.minute), (1, 0));
+        drop(m);
+        assert_eq!(clock.get(0), crate::settings::Value::Toggle(false), "seconds turned off");
     }
 
     #[test]

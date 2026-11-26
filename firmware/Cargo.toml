@@ -1,0 +1,35 @@
+[package]
+name = "magicbar-firmware"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "magicbar firmware for the Galactic Unicorn (Pico 2 W / RP2350)"
+
+# Builds for thumbv8m.main-none-eabihf (see .cargo/config.toml), so it is kept out
+# of the host workspace in the repository root.
+[workspace]
+
+[dependencies]
+magicbar-scene = { path = "../scene" }
+
+# Display, buttons, light sensor and audio driver. Pinned: no releases yet.
+galactic-unicorn = { git = "https://github.com/Velrok/galactic-unicorn-oxide", rev = "7979dcad60ecf938f30b47acad9a3dbf0d0de5b8" }
+pico-graphics = { git = "https://github.com/Velrok/galactic-unicorn-oxide", rev = "7979dcad60ecf938f30b47acad9a3dbf0d0de5b8" }
+
+# Versions match what the driver is built against.
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread"] }
+embassy-rp = { version = "0.10.0", features = ["rp235xa", "time-driver", "critical-section-impl", "binary-info"] }
+embassy-time = "0.5.1"
+embassy-usb = "0.6.0"
+embassy-usb-logger = "0.6.0"
+embassy-futures = "0.1.2"
+cortex-m = "0.7.9"
+cortex-m-rt = "0.7.7"
+log = "0.4"
+panic-halt = "1.0.0"
+static_cell = "2.1.1"
+
+[profile.release]
+debug = 2
+lto = true
+opt-level = "s"

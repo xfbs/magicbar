@@ -1,0 +1,10 @@
+[package]
+name = "magicbar-scene"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "What magicbar shows and how it is drawn: no_std, shared by firmware and simulator"
+
+[dependencies]
+embedded-graphics = "0.8"
+heapless = "0.9"

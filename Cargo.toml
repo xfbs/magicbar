@@ -1,5 +1,5 @@
 [workspace]
-members = ["scene", "simulator"]
+members = ["core", "simulator"]
 # The firmware builds for thumbv8m.main-none-eabihf and is its own workspace.
 exclude = ["firmware"]
 resolver = "3"

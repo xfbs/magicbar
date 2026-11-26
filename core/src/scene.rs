@@ -5,14 +5,8 @@
 //! `embedded-graphics` target, so the same code runs on the board and in the simulator.
 //!
 //! Time is passed in as milliseconds since boot; the scene keeps no clock of its own.
-#![cfg_attr(not(test), no_std)]
 
-pub mod demo;
-mod framebuffer;
-
-pub use embedded_graphics::pixelcolor::{Rgb888, RgbColor};
-pub use framebuffer::Framebuffer;
-
+use crate::{HEIGHT, Rgb888, WIDTH};
 use embedded_graphics::{
     mono_font::{MonoTextStyle, ascii::FONT_6X10},
     prelude::*,
@@ -20,10 +14,6 @@ use embedded_graphics::{
     text::{Baseline, Text},
 };
 
-/// Matrix width in pixels.
-pub const WIDTH: usize = 53;
-/// Matrix height in pixels.
-pub const HEIGHT: usize = 11;
 /// Most slots a scene holds.
 pub const MAX_SLOTS: usize = 16;
 /// Longest message, in bytes; longer text is cut off.
@@ -172,6 +162,24 @@ impl Scene {
     }
 }
 
+/// Progress below which [`draw_hold_bar`] draws nothing, so ordinary short presses
+/// don't flash a bar (about 150 ms of a 700 ms hold).
+const HOLD_BAR_MIN: u32 = 56;
+
+/// Draw a "keep holding" bar along the bottom row, `progress` in `0..=256` filling it
+/// left to right. Draws nothing for very short holds.
+pub fn draw_hold_bar<D>(progress: u32, target: &mut D) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb888>,
+{
+    if progress < HOLD_BAR_MIN {
+        return Ok(());
+    }
+    let width = (progress.min(256) as usize * WIDTH).div_ceil(256);
+    let bar = Rectangle::new(Point::new(0, HEIGHT as i32 - 1), Size::new(width as u32, 1));
+    target.fill_solid(&bar, Rgb888::WHITE)
+}
+
 /// Left edge and width of slot `i` of `n`, sharing the width evenly with gaps between.
 fn slot_span(i: usize, n: usize) -> (usize, usize) {
     let start = i * WIDTH / n;
@@ -189,6 +197,7 @@ fn scale(c: Rgb888, level: u32) -> Rgb888 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Framebuffer;
 
     const GREEN: Rgb888 = Rgb888::GREEN;
     const RED: Rgb888 = Rgb888::RED;

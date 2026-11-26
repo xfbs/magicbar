@@ -1,15 +1,21 @@
-//! Draws magicbar scenes in a window, LED by LED, using the same rendering as the board.
+//! Draws magicbar in a window, LED by LED, using the same code as the board.
 //!
-//! Keys (mirroring the board's buttons):
-//! - `A` / Space: next demo
-//! - `B`: scroll a test message
-//! - `Up` / `Down`: brightness
-//! - `Esc`: quit
+//! Keys stand in for the board's buttons:
+//!
+//! | Key           | Button          |
+//! | ------------- | --------------- |
+//! | `A` `B` `C` `D` | A, B, C, D    |
+//! | `S`           | sleep           |
+//! | `+` / `-`     | volume          |
+//! | `Up` / `Down` | brightness      |
+//! | `Esc`         | quits           |
 
 use std::time::Instant;
 
-use magicbar_scene::{Framebuffer, HEIGHT, Rgb888, RgbColor, Scene, WIDTH, demo};
-use minifb::{Key, KeyRepeat, Window, WindowOptions};
+use magicbar_core::demo::Demo;
+use magicbar_core::input::{Button, Buttons, Press};
+use magicbar_core::{Framebuffer, HEIGHT, RgbColor, WIDTH};
+use minifb::{Key, Window, WindowOptions};
 
 /// Window pixels per LED.
 const CELL: usize = 16;
@@ -17,6 +23,23 @@ const CELL: usize = 16;
 const LED_RADIUS: f32 = 6.0;
 /// Colour of an unlit LED, so the grid stays visible.
 const OFF: u32 = 0x0018_1818;
+/// Brightness change per press or repeat.
+const BRIGHTNESS_STEP: f32 = 0.05;
+
+/// The key that stands in for `button`.
+fn key_for(button: Button) -> Key {
+    match button {
+        Button::A => Key::A,
+        Button::B => Key::B,
+        Button::C => Key::C,
+        Button::D => Key::D,
+        Button::Sleep => Key::S,
+        Button::VolumeUp => Key::Equal,
+        Button::VolumeDown => Key::Minus,
+        Button::BrightnessUp => Key::Up,
+        Button::BrightnessDown => Key::Down,
+    }
+}
 
 fn main() {
     let (w, h) = (WIDTH * CELL, HEIGHT * CELL);
@@ -24,34 +47,25 @@ fn main() {
     window.set_target_fps(60);
 
     let start = Instant::now();
-    let mut demo_index = 0;
-    let mut scene: Scene = demo::scene(demo_index);
+    let mut buttons = Buttons::new();
+    let mut demo = Demo::new();
     let mut brightness: f32 = 1.0;
     let mut fb = Framebuffer::new();
     let mut pixels = vec![0u32; w * h];
     let mask = led_mask();
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
-        for key in window.get_keys_pressed(KeyRepeat::No) {
-            match key {
-                Key::A | Key::Space => {
-                    demo_index = (demo_index + 1) % demo::COUNT;
-                    scene = demo::scene(demo_index);
-                }
-                Key::B => scene.show_message("test message", Rgb888::new(255, 255, 0)),
-                _ => {}
-            }
-        }
-        for key in window.get_keys_pressed(KeyRepeat::Yes) {
-            match key {
-                Key::Up => brightness = (brightness + 0.1).min(1.0),
-                Key::Down => brightness = (brightness - 0.1).max(0.0),
-                _ => {}
-            }
-        }
-
         let now_ms = start.elapsed().as_millis() as u64;
-        let Ok(()) = scene.render(now_ms, &mut fb);
+        buttons.poll(now_ms, |b| window.is_key_down(key_for(b)), |event| {
+            println!("{:?} {:?}", event.button, event.press);
+            match (event.button, event.press) {
+                (Button::BrightnessUp, Press::Down | Press::Repeat) => brightness = (brightness + BRIGHTNESS_STEP).min(1.0),
+                (Button::BrightnessDown, Press::Down | Press::Repeat) => brightness = (brightness - BRIGHTNESS_STEP).max(0.0),
+                _ => demo.handle(event),
+            }
+        });
+
+        let Ok(()) = demo.render(now_ms, &buttons, &mut fb);
         draw_leds(&fb, brightness, &mask, &mut pixels);
         window.update_with_buffer(&pixels, w, h).expect("draw window");
     }

@@ -10,7 +10,7 @@ pinned by commit.
 ## Run
 
 ```sh
-cargo test -p magicbar-scene          # scene tests, on the host
+cargo test -p magicbar-core           # core tests, on the host
 cargo run -p magicbar-simulator       # simulator window
 cd firmware && cargo run --release    # build and flash the board over USB
 ```
@@ -23,8 +23,14 @@ BOOTSEL while plugging in
 
 ## Controls
 
-| Board           | Simulator      | Does                    |
-| --------------- | -------------- | ----------------------- |
-| A               | `A` / Space    | next demo scene         |
-| B               | `B`            | scroll a test message   |
-| BRIGHT+ / −     | Up / Down      | brightness              |
+The simulator maps keys to the board's buttons (see `simulator/src/main.rs`).
+
+| Board       | Simulator      | Does (demo)                                  |
+| ----------- | -------------- | -------------------------------------------- |
+| A / B       | `A` / `B`      | previous / next demo scene                   |
+| C           | `C`            | short: message; hold: bar fills, long press  |
+| D           | `D`            | –                                            |
+| BRIGHT+ / − | Up / Down      | brightness (hold to ramp)                    |
+| SLEEP, VOL± | `S`, `+` / `-` | – (events only, logged)                      |
+
+See `PLAN.md` for where this is going.

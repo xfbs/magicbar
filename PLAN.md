@@ -48,11 +48,10 @@ notifications, calendar, …) on the 53×11 LED matrix.
 
 | Crate        | Kind             | What it does                                               |
 | ------------ | ---------------- | ---------------------------------------------------------- |
-| `scene/`     | `no_std`         | drawing primitives: slots, scrolling text, animations ✅    |
-| `apps/`      | `no_std`         | `App` trait, app manager, the apps themselves              |
+| `core/`      | `no_std`         | everything above the hardware: drawing, input, menus, apps ✅ |
 | `protocol/`  | `no_std`         | message types (postcard) for USB config and the server     |
-| `firmware/`  | RP2350           | hardware: driver, buttons, USB, Wi-Fi, flash, net tasks ✅  |
-| `simulator/` | host             | runs `apps/` in a window, keyboard as buttons ✅            |
+| `firmware/`  | RP2350           | hardware only: driver, pins, USB, Wi-Fi, flash, net tasks ✅ |
+| `simulator/` | host             | runs `core` in a window, keyboard as buttons ✅             |
 | `cli/`       | host             | `magicbar` command: setup, pairing, config, flashing       |
 | `server/`    | host             | relay: holds device connections, delivers messages         |
 
@@ -84,19 +83,71 @@ trait App {
 | On air / busy | CLI or server              | big red light while in a call                    |
 | Ambient       | –                          | screensaver (Game of Life, lava lamp), night dim |
 
-### Buttons (draft)
+## Flows
 
-| Button          | Does                                        |
-| --------------- | ------------------------------------------- |
-| A / B           | previous / next app                         |
-| C / D           | app actions (e.g. start timer, edit)        |
-| any             | dismiss notification, snooze alarm          |
-| BRIGHT+ / −     | brightness (long press: auto from sensor)   |
-| VOL+ / −        | volume                                      |
-| SLEEP           | display off / on                            |
+### Buttons
 
-On-device settings need a small menu system: select field, change value,
-confirm. Worth designing once and reusing in every app.
+A–D mean the same everywhere:
+
+| Button | Meaning               |
+| ------ | --------------------- |
+| A      | previous / left / −   |
+| B      | next / right / +      |
+| C      | OK / do it            |
+| D      | back / cancel         |
+
+The side buttons are system-wide and never reach apps: BRIGHT± (long press:
+auto from the light sensor), VOL±, SLEEP (display off / on).
+
+Presses are events (`core::input`): `Down` → `Short` or `Long` → `Repeat`… →
+`Up`. Long press is 700 ms, repeat every 100 ms.
+
+### States
+
+```
+                 alarm or notification arrives (from any state)
+                                  │
+                                  ▼
+ ┌──────────┐  A / B   ┌────────────────────┐
+ │ App view │ ───────► │ "TIMER" name slide │ ── 1 s ──► App view (next app)
+ └──────────┘          └────────────────────┘
+      │  hold C (bar fills along the bottom row)
+      ▼
+ ┌──────────┐   C   ┌──────────┐   C   ┌────────────┐
+ │   Menu   │ ────► │ Submenu  │ ────► │ Edit value │
+ │          │ ◄──── │          │ ◄──── │            │
+ └──────────┘   D   └──────────┘   D   └────────────┘
+      │ D, or 30 s without a press
+      ▼
+   App view
+```
+
+- **App view:** A/B switch apps directly (the name slides in). C is the app's
+  main action, D its second one. Hold C for the menu
+- **Menu:** one item at a time. The current app's settings come first, then
+  `APPS` (order, on/off, home app) and `SYSTEM` (time, time zone, auto
+  brightness, Wi-Fi, version)
+- **Editing:** A/B change the value (hold to repeat), C confirms, D cancels.
+  Times are edited field by field. Nothing is saved until confirmed
+- **Overlays beat everything, menus included:**
+  - Notification: C dismisses; the press is not passed on
+  - Ringing alarm: any button snoozes, hold C dismisses. Wakes the display
+- **Idle:** after N minutes without a press, go back to the home app (clock by
+  default)
+
+### What this means for code
+
+- **Input routing order:** alarm → notification → menu → app. An app only sees
+  presses nothing above it used
+- **Apps describe their settings; they don't draw menus.** The shared menu
+  draws and edits them:
+
+  ```rust
+  fn settings(&self) -> &[Setting]; // Toggle("24H"), Choice("DATE", &["OFF", "DMY"]), Time("WAKE")
+  ```
+
+- **Open:** a 3×5 font would fit two lines of about 13 characters, useful for
+  menus. Try it in the simulator; it may be too small to read from a distance
 
 ## Setup and pairing
 
@@ -182,8 +233,8 @@ bytes. The CLI turns `Europe/Berlin` into that string.
 
 ### 2. Local device (no network)
 
-- [ ] `apps/` crate: `App` trait, app manager, notification overlay
-- [ ] Button handling: debounce, short/long press, events
+- [x] Button handling: debounce, short/long press, repeat, hold progress
+- [ ] `App` trait, app manager (A/B switching, name slide), notification overlay
 - [ ] Simulator runs the app manager
 - [ ] Clock app (time set by CLI for now)
 - [ ] Timer app
@@ -236,3 +287,7 @@ bytes. The CLI turns `Europe/Berlin` into that string.
 - Public relay server, no accounts. Identity by key pair
 - Encrypted transport, server key built in (Noise proposed)
 - No extra hardware (sensors, RTC) for now
+- Apps live in the shared `core` crate (not their own crate, not the firmware),
+  so the simulator runs them. `scene` became `core`
+- Flows: A/B/C/D = prev/next/OK/back everywhere, direct A/B app switching,
+  hold C for the menu, apps declare settings and a shared menu edits them

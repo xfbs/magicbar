@@ -10,7 +10,7 @@ description = "magicbar firmware for the Galactic Unicorn (Pico 2 W / RP2350)"
 [workspace]
 
 [dependencies]
-magicbar-scene = { path = "../scene" }
+magicbar-core = { path = "../core" }
 
 # Display, buttons, light sensor and audio driver. Pinned: no releases yet.
 galactic-unicorn = { git = "https://github.com/Velrok/galactic-unicorn-oxide", rev = "7979dcad60ecf938f30b47acad9a3dbf0d0de5b8" }

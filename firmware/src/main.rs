@@ -1,10 +1,8 @@
 //! magicbar firmware: draws a [`Scene`] on the Galactic Unicorn at 60 fps.
 //!
-//! For now it cycles through the built-in demos; MQTT comes next.
+//! For now it runs the built-in demo (see `magicbar_core::demo`). Button handling
+//! lives in `magicbar_core::input`; this file only reads the pins.
 //!
-//! Buttons:
-//! - A: next demo
-//! - B: scroll a test message
 //! - BRIGHT+ / BRIGHT−: brightness (hold to ramp)
 
 #![no_std]
@@ -16,9 +14,10 @@ use embassy_rp::peripherals::{PIO0, USB};
 use embassy_rp::pio::{self, Pio};
 use embassy_rp::usb::{self as rp_usb, Driver};
 use embassy_time::{Duration, Instant, Ticker};
-use galactic_unicorn::{AudioInterruptHandler, Button, GalacticUnicorn, HEIGHT, WIDTH};
+use galactic_unicorn::{AudioInterruptHandler, GalacticUnicorn, HEIGHT, WIDTH};
 use log::info;
-use magicbar_scene::{Rgb888, demo};
+use magicbar_core::demo::Demo;
+use magicbar_core::input::{Button, Buttons, Press};
 use panic_halt as _;
 use pico_graphics::PenRgb888;
 
@@ -35,15 +34,22 @@ async fn usb_task(driver: Driver<'static, USB>) {
     usb::run(driver).await
 }
 
-/// Turns "is held" into "was just pressed".
-#[derive(Default)]
-struct Edge(bool);
+/// Brightness change per press or repeat.
+const BRIGHTNESS_STEP: f32 = 0.05;
 
-impl Edge {
-    fn pressed(&mut self, held: bool) -> bool {
-        let pressed = held && !self.0;
-        self.0 = held;
-        pressed
+/// The driver's name for `button`.
+fn pin_for(button: Button) -> galactic_unicorn::Button {
+    use galactic_unicorn::Button as Hw;
+    match button {
+        Button::A => Hw::A,
+        Button::B => Hw::B,
+        Button::C => Hw::C,
+        Button::D => Hw::D,
+        Button::Sleep => Hw::Sleep,
+        Button::VolumeUp => Hw::VolumeUp,
+        Button::VolumeDown => Hw::VolumeDown,
+        Button::BrightnessUp => Hw::BrightnessUp,
+        Button::BrightnessDown => Hw::BrightnessDown,
     }
 }
 
@@ -57,29 +63,27 @@ async fn main(spawner: Spawner) {
     unicorn.set_brightness(0.5);
 
     let mut graphics = PenRgb888::<WIDTH, HEIGHT>::new();
-    let mut demo_index = 0;
-    let mut scene = demo::scene(demo_index);
-    let (mut a, mut b) = (Edge::default(), Edge::default());
+    let mut buttons = Buttons::new();
+    let mut demo = Demo::new();
     info!("magicbar up, {WIDTH}x{HEIGHT}");
 
     let mut ticker = Ticker::every(Duration::from_hz(60));
     loop {
-        if a.pressed(unicorn.is_pressed(Button::A)) {
-            demo_index = (demo_index + 1) % demo::COUNT;
-            scene = demo::scene(demo_index);
-            info!("demo {demo_index}");
-        }
-        if b.pressed(unicorn.is_pressed(Button::B)) {
-            scene.show_message("test message", Rgb888::new(255, 255, 0));
-        }
-        if unicorn.is_pressed(Button::BrightnessUp) {
-            unicorn.adjust_brightness(0.01);
-        }
-        if unicorn.is_pressed(Button::BrightnessDown) {
-            unicorn.adjust_brightness(-0.01);
+        let now_ms = Instant::now().as_millis();
+        let mut brightness_step = 0.0;
+        buttons.poll(now_ms, |b| unicorn.is_pressed(pin_for(b)), |event| {
+            info!("{:?} {:?}", event.button, event.press);
+            match (event.button, event.press) {
+                (Button::BrightnessUp, Press::Down | Press::Repeat) => brightness_step += BRIGHTNESS_STEP,
+                (Button::BrightnessDown, Press::Down | Press::Repeat) => brightness_step -= BRIGHTNESS_STEP,
+                _ => demo.handle(event),
+            }
+        });
+        if brightness_step != 0.0 {
+            unicorn.adjust_brightness(brightness_step);
         }
 
-        let Ok(()) = scene.render(Instant::now().as_millis(), &mut graphics);
+        let Ok(()) = demo.render(now_ms, &buttons, &mut graphics);
         unicorn.update(&graphics);
         ticker.next().await;
     }

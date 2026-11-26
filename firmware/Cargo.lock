@@ -896,6 +896,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "magicbar-core"
+version = "0.1.0"
+dependencies = [
+ "embedded-graphics",
+ "heapless 0.9.4",
+]
+
+[[package]]
 name = "magicbar-firmware"
 version = "0.1.0"
 dependencies = [
@@ -909,18 +917,10 @@ dependencies = [
  "embassy-usb-logger",
  "galactic-unicorn",
  "log",
- "magicbar-scene",
+ "magicbar-core",
  "panic-halt",
  "pico-graphics",
  "static_cell",
-]
-
-[[package]]
-name = "magicbar-scene"
-version = "0.1.0"
-dependencies = [
- "embedded-graphics",
- "heapless 0.9.4",
 ]
 
 [[package]]

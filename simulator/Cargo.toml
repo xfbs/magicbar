@@ -6,5 +6,5 @@ license.workspace = true
 description = "Desktop window that draws magicbar scenes like the LED matrix"
 
 [dependencies]
-magicbar-scene = { path = "../scene" }
+magicbar-core = { path = "../core" }
 minifb = "0.28"

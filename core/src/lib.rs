@@ -10,6 +10,7 @@
 //! - [`input`]: raw button states into presses, long presses and repeats
 //! - [`app`]: the `App` trait, and the manager (switching, menu, notifications)
 //! - [`apps`]: the built-in apps
+//! - [`time`]: wall clock and calendar
 //! - [`scene`], [`text`]: drawing helpers
 #![cfg_attr(not(test), no_std)]
 
@@ -19,6 +20,7 @@ mod framebuffer;
 pub mod input;
 pub mod scene;
 pub mod text;
+pub mod time;
 
 pub use embedded_graphics::pixelcolor::{Rgb888, RgbColor};
 pub use framebuffer::Framebuffer;

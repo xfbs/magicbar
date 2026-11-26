@@ -18,7 +18,7 @@ use embassy_time::{Duration, Instant, Ticker};
 use galactic_unicorn::{AudioInterruptHandler, GalacticUnicorn, HEIGHT, WIDTH};
 use log::info;
 use magicbar_core::app::Manager;
-use magicbar_core::apps::{life::Life, status::Status};
+use magicbar_core::apps::{clock::Clock, life::Life, status::Status};
 use magicbar_core::input::{Button, Buttons, Press};
 use magicbar_core::{Framebuffer, Rgb888};
 use panic_halt as _;
@@ -39,6 +39,24 @@ async fn usb_task(driver: Driver<'static, USB>) {
 
 /// Brightness change per press or repeat.
 const BRIGHTNESS_STEP: f32 = 0.05;
+
+/// When this firmware was built (ms since 1970), and the build machine's time zone.
+const BUILD_UNIX_MS: &str = env!("MAGICBAR_BUILD_UNIX_MS");
+const BUILD_UTC_OFFSET_MIN: &str = env!("MAGICBAR_BUILD_UTC_OFFSET_MIN");
+
+/// Start the clock at the build time, until the CLI or server can set it.
+///
+/// Runs slow by however long flashing took, and is wrong after every later reboot
+/// by however long the board has been unplugged.
+fn set_clock_from_build_time<const N: usize>(manager: &mut Manager<'_, N>) {
+    let (Ok(unix_ms), Ok(offset)) = (BUILD_UNIX_MS.parse::<i64>(), BUILD_UTC_OFFSET_MIN.parse::<i32>()) else {
+        return;
+    };
+    let clock = manager.clock_mut();
+    clock.set(Instant::now().as_millis(), unix_ms);
+    clock.set_utc_offset_min(offset);
+    info!("clock set to build time, UTC{offset:+} min");
+}
 
 /// The driver's name for `button`.
 fn pin_for(button: Button) -> galactic_unicorn::Button {
@@ -68,10 +86,12 @@ async fn main(spawner: Spawner) {
     let mut graphics = PenRgb888::<WIDTH, HEIGHT>::new();
     let mut buttons = Buttons::new();
     let mut fb = Framebuffer::new();
+    let mut clock = Clock::new();
     let mut status = Status::new();
     // Not random, but it only seeds the screensaver.
     let mut life = Life::new(Instant::now().as_ticks() as u32);
-    let mut manager = Manager::new([&mut status, &mut life], Instant::now().as_millis());
+    let mut manager = Manager::new([&mut clock, &mut status, &mut life], Instant::now().as_millis());
+    set_clock_from_build_time(&mut manager);
     info!("magicbar up, {WIDTH}x{HEIGHT}");
 
     let mut ticker = Ticker::every(Duration::from_hz(60));

@@ -8,3 +8,4 @@ description = "Desktop window that draws magicbar scenes like the LED matrix"
 [dependencies]
 magicbar-core = { path = "../core" }
 minifb = "0.28"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

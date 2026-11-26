@@ -3,7 +3,7 @@
 //! Shows built-in demo data until the server can send real slots. C cycles through
 //! the demo sets.
 
-use crate::app::App;
+use crate::app::{App, Ctx};
 use crate::input::{Button, Event, Press};
 use crate::scene::{Anim, Scene, Slot};
 use crate::{Framebuffer, Rgb888};
@@ -46,15 +46,15 @@ impl App for Status {
         "STATUS"
     }
 
-    fn handle(&mut self, event: Event, _now_ms: u64) {
+    fn handle(&mut self, event: Event, _ctx: &Ctx) {
         if event == (Event { button: Button::C, press: Press::Short }) {
             self.demo = (self.demo + 1) % DEMOS;
             self.scene = demo(self.demo);
         }
     }
 
-    fn render(&mut self, now_ms: u64, fb: &mut Framebuffer) {
-        let Ok(()) = self.scene.render(now_ms, fb);
+    fn render(&mut self, ctx: &Ctx, fb: &mut Framebuffer) {
+        let Ok(()) = self.scene.render(ctx.now_ms, fb);
     }
 }
 

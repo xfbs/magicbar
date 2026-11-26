@@ -1,7 +1,10 @@
 //! Text on the matrix: centred labels and scrolling text.
 
 use embedded_graphics::{
-    mono_font::{MonoFont, MonoTextStyle, ascii::FONT_6X10},
+    mono_font::{
+        MonoFont, MonoTextStyle,
+        ascii::{FONT_5X8, FONT_6X10},
+    },
     prelude::*,
     text::{Baseline, Text},
 };
@@ -10,32 +13,62 @@ use crate::{Rgb888, WIDTH};
 
 /// The standard font: 6×10, so about 9 characters fit across.
 pub const FONT: MonoFont<'static> = FONT_6X10;
+/// A smaller font, 5×8: 10 characters fit across.
+pub const SMALL_FONT: MonoFont<'static> = FONT_5X8;
 /// Longest scrolling text, in bytes; longer text is cut off.
 pub const MAX_TEXT: usize = 128;
 /// Scroll speed, in pixels per second.
 pub const SCROLL_PX_PER_S: u64 = 25;
 
-/// Width of `text` in pixels.
+/// Width of `text` in pixels, in the standard font.
 pub fn width(text: &str) -> i32 {
-    (text.chars().count() * FONT.character_size.width as usize) as i32
+    width_in(&FONT, text)
 }
 
-/// Draw `text` centred horizontally, shifted right by `dx` pixels.
+/// Width of `text` in pixels, in `font`.
+pub fn width_in(font: &MonoFont, text: &str) -> i32 {
+    (text.chars().count() * (font.character_size.width + font.character_spacing) as usize) as i32
+}
+
+/// Draw `text` centred horizontally in the standard font, shifted right by `dx`.
 pub fn draw_centered<D>(text: &str, color: Rgb888, dx: i32, target: &mut D) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb888>,
 {
-    let x = (WIDTH as i32 - width(text)) / 2 + dx;
-    draw_at(text, color, x, target)
+    draw_centered_in(&FONT, text, color, dx, 0, target)
 }
 
-/// Draw `text` with its left edge at `x`.
+/// Draw `text` centred horizontally in `font`, shifted right by `dx`, top at `y`.
+pub fn draw_centered_in<D>(
+    font: &MonoFont,
+    text: &str,
+    color: Rgb888,
+    dx: i32,
+    y: i32,
+    target: &mut D,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb888>,
+{
+    let x = (WIDTH as i32 - width_in(font, text)) / 2 + dx;
+    draw_in(font, text, color, Point::new(x, y), target)
+}
+
+/// Draw `text` in the standard font with its left edge at `x`.
 pub fn draw_at<D>(text: &str, color: Rgb888, x: i32, target: &mut D) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb888>,
 {
-    let style = MonoTextStyle::new(&FONT, color);
-    Text::with_baseline(text, Point::new(x, 0), style, Baseline::Top).draw(target)?;
+    draw_in(&FONT, text, color, Point::new(x, 0), target)
+}
+
+/// Draw `text` in `font` with its top-left corner at `at`.
+pub fn draw_in<D>(font: &MonoFont, text: &str, color: Rgb888, at: Point, target: &mut D) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb888>,
+{
+    let style = MonoTextStyle::new(font, color);
+    Text::with_baseline(text, at, style, Baseline::Top).draw(target)?;
     Ok(())
 }
 

@@ -45,6 +45,24 @@ impl Framebuffer {
     }
 }
 
+#[cfg(test)]
+impl Framebuffer {
+    /// How many pixels are not black.
+    pub fn lit_count(&self) -> usize {
+        self.pixels.iter().flatten().filter(|&&p| p != Rgb888::BLACK).count()
+    }
+
+    /// The screen as text, `#` for lit pixels: handy for checking layouts in tests.
+    pub fn to_ascii(&self) -> std::string::String {
+        let mut out = std::string::String::new();
+        for row in &self.pixels {
+            out.extend(row.iter().map(|&p| if p == Rgb888::BLACK { '.' } else { '#' }));
+            out.push('\n');
+        }
+        out
+    }
+}
+
 impl Default for Framebuffer {
     fn default() -> Self {
         Self::new()

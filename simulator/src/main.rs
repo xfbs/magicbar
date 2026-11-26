@@ -13,7 +13,7 @@
 use std::time::Instant;
 
 use magicbar_core::app::Manager;
-use magicbar_core::apps::{life::Life, status::Status};
+use magicbar_core::apps::{clock::Clock, life::Life, status::Status};
 use magicbar_core::input::{Button, Buttons, Press};
 use magicbar_core::{Framebuffer, HEIGHT, Rgb888, RgbColor, WIDTH};
 use minifb::{Key, Window, WindowOptions};
@@ -49,9 +49,14 @@ fn main() {
 
     let start = Instant::now();
     let mut buttons = Buttons::new();
+    let mut clock = Clock::new();
     let mut status = Status::new();
     let mut life = Life::new(std::process::id());
-    let mut manager = Manager::new([&mut status, &mut life], 0);
+    let mut manager = Manager::new([&mut clock, &mut status, &mut life], 0);
+    // The Mac's clock and time zone stand in for the CLI / server.
+    let local = chrono::Local::now();
+    manager.clock_mut().set(0, local.timestamp_millis());
+    manager.clock_mut().set_utc_offset_min(local.offset().local_minus_utc() / 60);
     let mut notifications = 0;
     let mut brightness: f32 = 1.0;
     let mut fb = Framebuffer::new();

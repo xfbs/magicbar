@@ -18,7 +18,24 @@ use embedded_graphics::{prelude::*, primitives::Rectangle};
 
 use crate::input::{Button, Buttons, Event, Press};
 use crate::text::{self, Marquee};
+use crate::time::{DateTime, WallClock};
 use crate::{Framebuffer, HEIGHT, Rgb888, WIDTH};
+
+/// What an app can know about the system. Grows as the system does (settings, …).
+#[derive(Clone, Copy, Debug)]
+pub struct Ctx<'c> {
+    /// Milliseconds since boot.
+    pub now_ms: u64,
+    /// Real time, if known.
+    pub clock: &'c WallClock,
+}
+
+impl Ctx<'_> {
+    /// Local date and time now, if the clock has been set.
+    pub fn local_time(&self) -> Option<DateTime> {
+        self.clock.local(self.now_ms)
+    }
+}
 
 /// Something that fills the screen and reacts to buttons.
 pub trait App {
@@ -26,13 +43,13 @@ pub trait App {
     fn name(&self) -> &str;
 
     /// The app became visible.
-    fn shown(&mut self, _now_ms: u64) {}
+    fn shown(&mut self, _ctx: &Ctx) {}
 
     /// A button event meant for the app: C short presses, and all of D.
-    fn handle(&mut self, _event: Event, _now_ms: u64) {}
+    fn handle(&mut self, _event: Event, _ctx: &Ctx) {}
 
     /// Draw the app. `fb` is black when this is called.
-    fn render(&mut self, now_ms: u64, fb: &mut Framebuffer);
+    fn render(&mut self, ctx: &Ctx, fb: &mut Framebuffer);
 }
 
 /// How long the app name stays up after switching.
@@ -74,6 +91,7 @@ pub struct Manager<'a, const N: usize> {
     last_input_ms: u64,
     /// Buttons whose current press was used up; ignored until released.
     swallowed: [bool; 4],
+    clock: WallClock,
 }
 
 impl<'a, const N: usize> Manager<'a, N> {
@@ -88,9 +106,20 @@ impl<'a, const N: usize> Manager<'a, N> {
             notifications: heapless::Deque::new(),
             last_input_ms: now_ms,
             swallowed: [false; 4],
+            clock: WallClock::new(),
         };
-        manager.apps[0].shown(now_ms);
+        manager.apps[0].shown(&Ctx { now_ms, clock: &manager.clock });
         manager
+    }
+
+    /// The wall clock, shared by all apps.
+    pub fn clock(&self) -> &WallClock {
+        &self.clock
+    }
+
+    /// The wall clock, to set the time or time zone.
+    pub fn clock_mut(&mut self) -> &mut WallClock {
+        &mut self.clock
     }
 
     /// Name of the app in front.
@@ -162,7 +191,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                     swallow();
                     self.mode = Mode::Menu;
                 }
-                _ => self.apps[self.current].handle(event, now_ms),
+                _ => self.apps[self.current].handle(event, &Ctx { now_ms, clock: &self.clock }),
             },
         }
     }
@@ -176,7 +205,7 @@ impl<'a, const N: usize> Manager<'a, N> {
             started_ms: now_ms,
             from_right,
         });
-        self.apps[self.current].shown(now_ms);
+        self.apps[self.current].shown(&Ctx { now_ms, clock: &self.clock });
     }
 
     /// Draw the screen at `now_ms`. `buttons` is for the hold-C progress bar.
@@ -189,7 +218,7 @@ impl<'a, const N: usize> Manager<'a, N> {
             self.current = 0;
             self.switch = None;
             self.mode = Mode::App;
-            self.apps[0].shown(now_ms);
+            self.apps[0].shown(&Ctx { now_ms, clock: &self.clock });
         }
 
         let Ok(()) = fb.clear(Rgb888::BLACK);
@@ -212,7 +241,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                     }
                     _ => {
                         self.switch = None;
-                        self.apps[self.current].render(now_ms, fb);
+                        self.apps[self.current].render(&Ctx { now_ms, clock: &self.clock }, fb);
                     }
                 }
                 if let Some(progress) = buttons.hold_progress(Button::C, now_ms) {
@@ -256,13 +285,13 @@ mod tests {
         fn name(&self) -> &str {
             self.name
         }
-        fn shown(&mut self, _: u64) {
+        fn shown(&mut self, _: &Ctx) {
             self.shown += 1;
         }
-        fn handle(&mut self, event: Event, _: u64) {
+        fn handle(&mut self, event: Event, _: &Ctx) {
             self.events.push(event);
         }
-        fn render(&mut self, _: u64, fb: &mut Framebuffer) {
+        fn render(&mut self, _: &Ctx, fb: &mut Framebuffer) {
             let Ok(()) = fb.clear(self.color);
         }
     }

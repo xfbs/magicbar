@@ -4,7 +4,7 @@
 //! board dies out, settles into a short loop, or has run a while, it starts over
 //! from a random pattern. C starts over at once.
 
-use crate::app::App;
+use crate::app::{App, Ctx};
 use crate::input::{Button, Event, Press};
 use crate::{Framebuffer, HEIGHT, Rgb888, WIDTH};
 
@@ -120,20 +120,20 @@ impl App for Life {
         "LIFE"
     }
 
-    fn shown(&mut self, now_ms: u64) {
-        self.last_step_ms = now_ms;
+    fn shown(&mut self, ctx: &Ctx) {
+        self.last_step_ms = ctx.now_ms;
     }
 
-    fn handle(&mut self, event: Event, _now_ms: u64) {
+    fn handle(&mut self, event: Event, _ctx: &Ctx) {
         if event == (Event { button: Button::C, press: Press::Short }) {
             self.reseed();
         }
     }
 
-    fn render(&mut self, now_ms: u64, fb: &mut Framebuffer) {
+    fn render(&mut self, ctx: &Ctx, fb: &mut Framebuffer) {
         // Catch up at most one generation per frame, so a long pause doesn't fast-forward.
-        if now_ms.saturating_sub(self.last_step_ms) >= STEP_MS {
-            self.last_step_ms = now_ms;
+        if ctx.now_ms.saturating_sub(self.last_step_ms) >= STEP_MS {
+            self.last_step_ms = ctx.now_ms;
             self.step();
         }
         for (y, row) in self.cells.iter().enumerate() {

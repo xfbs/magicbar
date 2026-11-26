@@ -223,6 +223,10 @@ The device needs local time for clock, alarm and calendar. Store a POSIX TZ
 string (e.g. `CET-1CEST,M3.5.0,M10.5.0/3`), which encodes DST rules in a few
 bytes. The CLI turns `Europe/Berlin` into that string.
 
+For now `core::time::WallClock` has a fixed UTC offset, taken from the build
+machine. The firmware is built with the build time baked in, so after a reboot
+the clock is behind by however long the board was off.
+
 ## Phases
 
 ### 1. Foundation
@@ -240,7 +244,9 @@ bytes. The CLI turns `Europe/Berlin` into that string.
   (menu is a stub until the settings menu exists)
 - [x] Simulator runs the app manager
 - [x] Placeholder apps: Status (demo slots), Life (ambient)
-- [ ] Clock app (time set by CLI for now)
+- [x] Clock app: `HH:MM:SS`, date on C. Time from the build (board) or the
+  Mac (simulator) until the CLI can set it
+- [ ] Time zones with daylight saving (POSIX TZ); fixed UTC offset for now
 - [ ] Timer app
 - [ ] Alarm app with sound, snooze, dismiss
 - [ ] On-device settings menu

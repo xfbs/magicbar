@@ -13,6 +13,8 @@ pub enum Sound {
     Chime,
     /// A short click: feedback when changing the volume, at the new volume.
     Pop,
+    /// Three quick high beeps: the alarm, repeated while it rings.
+    Alarm,
 }
 
 /// One note of a sound.
@@ -36,6 +38,12 @@ impl Sound {
                 Note { at_ms: 160, freq_hz: 1976, length_ms: 700 },
             ],
             Sound::Pop => &[Note { at_ms: 0, freq_hz: 880, length_ms: 60 }],
+            // A6, three times.
+            Sound::Alarm => &[
+                Note { at_ms: 0, freq_hz: 1760, length_ms: 110 },
+                Note { at_ms: 150, freq_hz: 1760, length_ms: 110 },
+                Note { at_ms: 300, freq_hz: 1760, length_ms: 110 },
+            ],
         }
     }
 }

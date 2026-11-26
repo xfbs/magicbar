@@ -138,7 +138,7 @@ Presses are events (`core::input`): `Down` → `Short` or `Long` → `Repeat`…
   Times are edited field by field. Nothing is saved until confirmed
 - **Overlays beat everything, menus included:**
   - Notification: C dismisses; the press is not passed on
-  - Ringing alarm: any button snoozes, hold C dismisses. Wakes the display
+  - Ringing alarm: any short press snoozes, hold D dismisses. Wakes the display
 - **Idle:** after N minutes without a press, go back to the home app (clock by
   default)
 
@@ -264,7 +264,10 @@ the clock is behind by however long the board was off.
 - [ ] Time zones with daylight saving (POSIX TZ); fixed UTC offset for now
 - [x] Timer app: C start/pause, D reset, hold D to edit the duration with A/B.
   Chimes in the background (first sound: synth notes from `core::sound`)
-- [ ] Alarm app with sound, snooze, dismiss
+- [x] Alarm app: `ON`, `TIME`, `DAYS`, `SNOOZE` in the menu; takes over screen
+  and buttons while ringing (any short press snoozes, hold D dismisses); volume ramps
+  from 30 % even when muted; gives up after 10 minutes. After snooze/dismiss
+  the alarm app comes to the front; hold D there stops a snooze
 - [x] On-device settings menu: app settings, then `SYSTEM` (time, date, UTC
   offset). Clock has `SECS` and `24H`. Not saved across reboots until flash
 - [ ] Settings in flash (`sequential-storage`), flash layout

@@ -19,7 +19,7 @@ use galactic_unicorn::pico_synth::Waveform;
 use galactic_unicorn::{AudioInterruptHandler, GalacticUnicorn, HEIGHT, WIDTH};
 use log::info;
 use magicbar_core::app::Manager;
-use magicbar_core::apps::{clock::Clock, life::Life, status::Status, timer::Timer};
+use magicbar_core::apps::{alarm::Alarm, clock::Clock, life::Life, status::Status, timer::Timer};
 use magicbar_core::input::{Button, Buttons};
 use magicbar_core::sound::{Play, Player};
 use magicbar_core::Framebuffer;
@@ -99,11 +99,12 @@ async fn main(spawner: Spawner) {
     let mut buttons = Buttons::new();
     let mut fb = Framebuffer::new();
     let mut clock = Clock::new();
+    let mut alarm = Alarm::new();
     let mut timer = Timer::new();
     let mut status = Status::new();
     // Not random, but it only seeds the screensaver.
     let mut life = Life::new(Instant::now().as_ticks() as u32);
-    let mut manager = Manager::new([&mut clock, &mut timer, &mut status, &mut life], Instant::now().as_millis());
+    let mut manager = Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut life], Instant::now().as_millis());
     set_clock_from_build_time(&mut manager);
     let mut player = Player::new();
     info!("magicbar up, {WIDTH}x{HEIGHT}");

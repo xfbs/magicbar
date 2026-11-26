@@ -27,8 +27,8 @@ The simulator maps keys to the board's buttons (see `simulator/src/main.rs`).
 
 | Board       | Simulator      | Does                                              |
 | ----------- | -------------- | ------------------------------------------------- |
-| A / B       | `A` / `B`      | previous / next app (Clock, Timer, Status, Life)  |
-| C           | `C`            | app action (Clock: date, Timer: start/pause); hold for the menu |
+| A / B       | `A` / `B`      | previous / next app (Clock, Alarm, Timer, Status, Life) |
+| C           | `C`            | app action (Clock: date, Alarm: on/off, Timer: start/pause); hold for the menu |
 | D           | `D`            | app action (Timer: reset; hold to edit); back / close in the menu |
 | SLEEP       | `S`            | display off; any button wakes it                  |
 | BRIGHT+ / − | Up / Down      | brightness, 16 steps, with an overlay bar         |

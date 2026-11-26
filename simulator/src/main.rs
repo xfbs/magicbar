@@ -14,7 +14,7 @@
 use std::time::Instant;
 
 use magicbar_core::app::Manager;
-use magicbar_core::apps::{clock::Clock, life::Life, status::Status, timer::Timer};
+use magicbar_core::apps::{alarm::Alarm, clock::Clock, life::Life, status::Status, timer::Timer};
 use magicbar_core::input::{Button, Buttons};
 use magicbar_core::sound::Player;
 use magicbar_core::{Framebuffer, HEIGHT, Rgb888, RgbColor, WIDTH};
@@ -50,10 +50,11 @@ fn main() {
     let start = Instant::now();
     let mut buttons = Buttons::new();
     let mut clock = Clock::new();
+    let mut alarm = Alarm::new();
     let mut timer = Timer::new();
     let mut status = Status::new();
     let mut life = Life::new(std::process::id());
-    let mut manager = Manager::new([&mut clock, &mut timer, &mut status, &mut life], 0);
+    let mut manager = Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut life], 0);
     // No audio: notes are printed instead.
     let mut player = Player::new();
     // The Mac's clock and time zone stand in for the CLI / server.

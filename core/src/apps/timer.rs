@@ -82,6 +82,10 @@ impl App for Timer {
         matches!(self.state, State::Editing { .. })
     }
 
+    fn holds_d(&self) -> bool {
+        self.state == State::Stopped
+    }
+
     fn handle(&mut self, event: Event, ctx: &Ctx) {
         let now = ctx.now_ms;
         self.state = match (self.state, event.button, event.press) {

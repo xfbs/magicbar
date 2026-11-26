@@ -2,6 +2,9 @@
 //!
 //! Input goes through the manager in a fixed order (see `PLAN.md`, Flows):
 //!
+//! 0. **Ringing** app (an alarm): it gets A–D and SLEEP, and the screen, whatever
+//!    app is current. BRIGHT± / VOL± still work. While it rings the alarm sound
+//!    repeats and the volume is at least a ramp from 30 % to full over a minute
 //! 1. **Notification** showing: C dismisses it, every other press is swallowed
 //! 2. **Menu** open: everything goes to the [menu](crate::menu)
 //! 3. **App view**: A / B switch apps, holding C opens the menu, and everything else
@@ -69,6 +72,19 @@ pub trait App {
         None
     }
 
+    /// Whether the app is ringing (an alarm going off). A ringing app takes over the
+    /// screen and A–D + SLEEP, whatever app is current, until it stops; the manager
+    /// plays the alarm sound and wakes the display.
+    fn is_ringing(&self) -> bool {
+        false
+    }
+
+    /// Whether holding D does something right now (e.g. the timer's edit). The
+    /// manager then shows the hold bar while D is held, as it does for C and the menu.
+    fn holds_d(&self) -> bool {
+        false
+    }
+
     /// Whether the app wants all of A–D right now, e.g. while editing a value with
     /// A / B. App switching and the menu are off meanwhile, so release it promptly.
     fn captures_input(&self) -> bool {
@@ -113,6 +129,12 @@ pub const SOUND_REPEATS: u8 = 12;
 
 /// Volume pops come at most this often while holding VOL±.
 pub const POP_EVERY_MS: u64 = 150;
+/// The alarm sound repeats this often while ringing.
+pub const ALARM_SOUND_EVERY_MS: u64 = 1000;
+/// While ringing, the volume is at least this…
+pub const ALARM_MIN_VOLUME: f32 = 0.3;
+/// …rising to full over this long, whatever the volume setting.
+pub const ALARM_RAMP_MS: u64 = 60_000;
 
 /// Progress below which the hold bar is not drawn, so short presses don't flash it
 /// (about 150 ms of a 700 ms hold).
@@ -195,6 +217,11 @@ pub struct Manager<'a, const N: usize> {
     /// The level overlay, while it shows.
     overlay: Option<(Level, u64)>,
     last_pop_ms: Option<u64>,
+    /// When the current ringing started, if something is ringing.
+    ringing_since_ms: Option<u64>,
+    next_alarm_sound_ms: u64,
+    /// `now_ms` of the last render, for the alarm volume ramp.
+    last_render_ms: u64,
 }
 
 impl<'a, const N: usize> Manager<'a, N> {
@@ -218,6 +245,9 @@ impl<'a, const N: usize> Manager<'a, N> {
             display_on: true,
             overlay: None,
             last_pop_ms: None,
+            ringing_since_ms: None,
+            next_alarm_sound_ms: 0,
+            last_render_ms: now_ms,
         };
         manager.apps[0].shown(&Ctx { now_ms, clock: &manager.clock });
         manager
@@ -239,9 +269,26 @@ impl<'a, const N: usize> Manager<'a, N> {
         f32::from(self.brightness) / f32::from(levels::STEPS)
     }
 
-    /// Speaker volume, `0.0..=1.0`.
+    /// Speaker volume, `0.0..=1.0`. While an alarm rings, at least the alarm ramp
+    /// (see [`ALARM_MIN_VOLUME`]), so a muted device still wakes you.
     pub fn volume(&self) -> f32 {
-        f32::from(self.volume) / f32::from(levels::STEPS)
+        let set = f32::from(self.volume) / f32::from(levels::STEPS);
+        match self.ringing_since_ms {
+            Some(since) => set.max(self.alarm_volume(since)),
+            None => set,
+        }
+    }
+
+    /// The alarm's volume floor: rising from [`ALARM_MIN_VOLUME`] to full over
+    /// [`ALARM_RAMP_MS`] since ringing started, as of the last render.
+    fn alarm_volume(&self, since_ms: u64) -> f32 {
+        let ringing_ms = self.last_render_ms.saturating_sub(since_ms).min(ALARM_RAMP_MS);
+        ALARM_MIN_VOLUME + (1.0 - ALARM_MIN_VOLUME) * ringing_ms as f32 / ALARM_RAMP_MS as f32
+    }
+
+    /// The app that is ringing, if any.
+    fn ringing(&self) -> Option<usize> {
+        self.apps.iter().position(|app| app.is_ringing())
     }
 
     /// Whether the display is on. When off, [`render`](Self::render) draws black.
@@ -310,6 +357,24 @@ impl<'a, const N: usize> Manager<'a, N> {
                 self.display_on = true;
                 self.last_input_ms = now_ms;
                 self.swallowed[index] = true;
+            }
+            return;
+        }
+
+        // A ringing alarm gets A–D and SLEEP, whatever is showing. Once it stops (snooze
+        // or dismiss), the rest of that press is used up, and its app comes to the
+        // front: after a snooze, the countdown and the way to stop it are right there.
+        if let Some(r) = self.ringing()
+            && matches!(event.button, Button::A | Button::B | Button::C | Button::D | Button::Sleep)
+        {
+            self.last_input_ms = now_ms;
+            self.apps[r].handle(event, &Ctx { now_ms, clock: &self.clock });
+            if !self.apps[r].is_ringing() {
+                self.swallowed[index] = event.press != Press::Up;
+                self.current = r;
+                self.mode = Mode::App;
+                self.switch = None;
+                self.apps[r].shown(&Ctx { now_ms, clock: &self.clock });
             }
             return;
         }
@@ -390,6 +455,7 @@ impl<'a, const N: usize> Manager<'a, N> {
 
     /// Draw the screen at `now_ms`. `buttons` is for the hold-C progress bar.
     pub fn render(&mut self, now_ms: u64, buttons: &Buttons, fb: &mut Framebuffer) {
+        self.last_render_ms = now_ms;
         self.draw(now_ms, buttons, fb);
         if !self.display_on {
             let Ok(()) = fb.clear(Rgb888::BLACK);
@@ -428,6 +494,28 @@ impl<'a, const N: usize> Manager<'a, N> {
         }
 
         let Ok(()) = fb.clear(Rgb888::BLACK);
+        match self.ringing() {
+            Some(r) => {
+                self.display_on = true;
+                self.ringing_since_ms.get_or_insert(now_ms);
+                if now_ms >= self.next_alarm_sound_ms {
+                    self.sound = Some(Sound::Alarm);
+                    self.next_alarm_sound_ms = now_ms + ALARM_SOUND_EVERY_MS;
+                }
+                self.apps[r].render(&Ctx { now_ms, clock: &self.clock }, fb);
+                if self.apps[r].holds_d()
+                    && let Some(progress) = buttons.hold_progress(Button::D, now_ms)
+                {
+                    draw_hold_bar(progress, fb);
+                }
+                return;
+            }
+            None => {
+                self.ringing_since_ms = None;
+                self.next_alarm_sound_ms = 0;
+            }
+        }
+
         if let Some(n) = self.notifications.front_mut() {
             if let Some(sound) = n.sound
                 && n.sounds_left > 0
@@ -465,10 +553,14 @@ impl<'a, const N: usize> Manager<'a, N> {
                         self.apps[self.current].render(&Ctx { now_ms, clock: &self.clock }, fb);
                     }
                 }
-                if !self.apps[self.current].captures_input()
-                    && let Some(progress) = buttons.hold_progress(Button::C, now_ms)
-                {
-                    draw_hold_bar(progress, fb);
+                let app = &self.apps[self.current];
+                if !app.captures_input() {
+                    let held = buttons
+                        .hold_progress(Button::C, now_ms)
+                        .or(app.holds_d().then(|| buttons.hold_progress(Button::D, now_ms)).flatten());
+                    if let Some(progress) = held {
+                        draw_hold_bar(progress, fb);
+                    }
                 }
             }
         }
@@ -815,6 +907,76 @@ mod tests {
 
     fn two_apps<'a>(x: &'a mut Rec, y: &'a mut Rec) -> Manager<'a, 2> {
         Manager::new([x, y], 0)
+    }
+
+    /// A manager with [X, alarm], X current, the alarm on for 07:00 weekdays and
+    /// the clock at Monday 07:00 at `now_ms` = 0.
+    fn alarm_setup<'a>(x: &'a mut Rec, alarm: &'a mut crate::apps::alarm::Alarm) -> Manager<'a, 2> {
+        use crate::time::DateTime;
+        alarm.set(0, crate::settings::Value::Toggle(true));
+        let mut m = Manager::new([x, alarm], 0);
+        let monday_7 = DateTime { year: 2026, month: 11, day: 23, hour: 7, minute: 0, second: 0, weekday: 0 };
+        m.clock_mut().set_local(0, &monday_7);
+        m
+    }
+
+    #[test]
+    fn ringing_takes_over_screen_input_and_notifications() {
+        let mut x = Rec::new("X", Rgb888::RED);
+        let mut alarm = crate::apps::alarm::Alarm::new();
+        let mut m = alarm_setup(&mut x, &mut alarm);
+        m.notify("n", Rgb888::WHITE);
+        short(&mut m, Button::Sleep, 0); // display off
+        assert!(!m.display_on());
+
+        let fb = screen(&mut m, 100);
+        assert!(m.display_on(), "woken");
+        assert!(fb.pixels().iter().flatten().any(|&p| p == Rgb888::new(255, 255, 255)), "alarm time shown");
+        assert_eq!(m.take_sound(), Some(Sound::Alarm));
+        assert_eq!(m.current_name(), "X", "current app unchanged underneath");
+
+        // B snoozes instead of switching apps, and its release doesn't reach X.
+        short(&mut m, Button::B, 200);
+        assert_eq!(m.current_name(), "ALARM", "snooze shows the alarm app");
+        assert_eq!(m.notification_count(), 1, "notification still waiting");
+        screen(&mut m, 300);
+        assert_eq!(m.take_sound(), None, "quiet while snoozed");
+        drop(m);
+        assert!(x.events.is_empty(), "nothing leaked to X: {:?}", x.events);
+    }
+
+    #[test]
+    fn alarm_sound_repeats_and_volume_ramps_from_a_floor() {
+        let mut x = Rec::new("X", Rgb888::RED);
+        let mut alarm = crate::apps::alarm::Alarm::new();
+        let mut m = alarm_setup(&mut x, &mut alarm);
+        for _ in 0..levels::STEPS {
+            m.handle(ev(Button::VolumeDown, Press::Repeat), 0);
+        }
+        assert_eq!(m.volume(), 0.0);
+
+        screen(&mut m, 0);
+        assert_eq!(m.take_sound(), Some(Sound::Alarm));
+        assert_eq!(m.volume(), ALARM_MIN_VOLUME, "muted, but the alarm is audible");
+        screen(&mut m, ALARM_SOUND_EVERY_MS - 1);
+        assert_eq!(m.take_sound(), None);
+        screen(&mut m, ALARM_SOUND_EVERY_MS);
+        assert_eq!(m.take_sound(), Some(Sound::Alarm));
+        screen(&mut m, ALARM_RAMP_MS);
+        assert_eq!(m.volume(), 1.0, "full after the ramp");
+
+        // VOL± still work while ringing (and don't snooze).
+        m.handle(ev(Button::VolumeUp, Press::Down), ALARM_RAMP_MS);
+        screen(&mut m, ALARM_RAMP_MS + 10);
+        assert_eq!(m.take_sound(), Some(Sound::Pop));
+
+        // Holding D dismisses; volume back to the setting.
+        m.handle(ev(Button::D, Press::Down), ALARM_RAMP_MS + 100);
+        m.handle(ev(Button::D, Press::Long), ALARM_RAMP_MS + 600);
+        m.handle(ev(Button::D, Press::Up), ALARM_RAMP_MS + 700);
+        screen(&mut m, ALARM_RAMP_MS + 800);
+        assert_eq!(m.volume(), 1.0 / f32::from(levels::STEPS));
+        assert_eq!(m.current_name(), "ALARM");
     }
 
     #[test]

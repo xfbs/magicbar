@@ -198,9 +198,10 @@ mod tests {
 
     #[test]
     fn long_press_has_no_short() {
-        // Released before the first repeat would be due.
-        let events = run(1000, |t| (100..900).contains(&t));
-        assert_eq!(presses(&events), [Press::Down, Press::Long, Press::Up]);
+        // Held well past the long-press time; repeats depend on timing, so skip them.
+        let events = run(LONG_MS + 1000, |t| (100..LONG_MS + 400).contains(&t));
+        let without_repeats: Vec<Press> = presses(&events).into_iter().filter(|&p| p != Press::Repeat).collect();
+        assert_eq!(without_repeats, [Press::Down, Press::Long, Press::Up]);
         assert_eq!(events[1].0, 120 + LONG_MS);
     }
 

@@ -3,17 +3,17 @@
 //! Settings (menu): `ON`, `TIME`, `DAYS` (daily / weekdays / weekends), `SNOOZE`
 //! (minutes).
 //!
-//! **Hold D stops the alarm**, ringing or snoozed. Short presses can't, so a sleepy
+//! **Hold C stops the alarm**, ringing or snoozed. Short presses can't, so a sleepy
 //! tap only ever snoozes.
 //!
-//! | State    | Screen                                   | C             | hold D        |
+//! | State    | Screen                                   | tap C         | hold C        |
 //! | -------- | ---------------------------------------- | ------------- | ------------- |
 //! | waiting  | alarm time (dim when off), days as dots  | turn on / off | –             |
 //! | snoozed  | time until it rings again, in blue       | –             | stop snoozing |
 //! | ringing  | takes over the screen (see below)        |               |               |
 //!
 //! While ringing it [takes over](App::is_ringing) the screen and buttons, whatever app
-//! is showing: any short press of A–D or SLEEP snoozes, holding D dismisses. It
+//! is showing: any short press of A–D or SLEEP snoozes, holding C dismisses. It
 //! gives up after [`MAX_RING_MS`]. Either way the manager then shows this app, so
 //! after a snooze the countdown and the way to stop it are right there.
 
@@ -184,14 +184,14 @@ impl App for Alarm {
         matches!(self.state, State::Ringing { .. })
     }
 
-    fn holds_d(&self) -> bool {
+    fn holds_c(&self) -> bool {
         matches!(self.state, State::Ringing { .. } | State::Snoozed { .. })
     }
 
     fn handle(&mut self, event: Event, ctx: &Ctx) {
         let press = (self.state, event.button, event.press);
         match press {
-            (State::Ringing { .. } | State::Snoozed { .. }, Button::D, Press::Long) => self.state = State::Waiting,
+            (State::Ringing { .. } | State::Snoozed { .. }, Button::C, Press::Long) => self.state = State::Waiting,
             (State::Ringing { .. }, Button::A | Button::B | Button::C | Button::D | Button::Sleep, Press::Short) => {
                 self.snooze(ctx.now_ms)
             }
@@ -309,7 +309,7 @@ mod tests {
         let mut a = on_at_seven();
         let clock = clock_at(0, 7, 0);
         a.tick(&ctx(&clock, 0));
-        press(&mut a, Button::D, Press::Long, &clock, 1000); // dismiss
+        press(&mut a, Button::C, Press::Long, &clock, 1000); // dismiss
         assert!(!a.is_ringing());
         a.tick(&ctx(&clock, 30_000)); // still 07:00
         assert!(!a.is_ringing(), "not again the same minute");
@@ -332,27 +332,27 @@ mod tests {
     }
 
     #[test]
-    fn holding_d_dismisses_without_snoozing_on_the_way() {
+    fn holding_c_dismisses_without_snoozing_on_the_way() {
         let mut a = on_at_seven();
         let clock = clock_at(0, 7, 0);
         a.tick(&ctx(&clock, 0));
-        press(&mut a, Button::D, Press::Down, &clock, 100);
+        press(&mut a, Button::C, Press::Down, &clock, 100);
         assert!(a.is_ringing(), "Down alone does nothing");
-        press(&mut a, Button::D, Press::Long, &clock, 600);
+        press(&mut a, Button::C, Press::Long, &clock, 600);
         assert_eq!(a.state, State::Waiting, "dismissed, not snoozed");
     }
 
     #[test]
-    fn holding_c_only_snoozes() {
+    fn holding_d_is_not_a_dismiss() {
         let mut a = on_at_seven();
         let clock = clock_at(0, 7, 0);
         a.tick(&ctx(&clock, 0));
-        press(&mut a, Button::C, Press::Long, &clock, 600);
-        assert!(a.is_ringing(), "a long C is not a dismiss");
+        press(&mut a, Button::D, Press::Long, &clock, 600);
+        assert!(a.is_ringing(), "a long D is not a dismiss");
     }
 
     #[test]
-    fn hold_d_stops_a_snooze_but_short_presses_dont() {
+    fn hold_c_stops_a_snooze_but_short_presses_dont() {
         let mut a = on_at_seven();
         let clock = clock_at(0, 7, 0);
         a.tick(&ctx(&clock, 0));
@@ -361,11 +361,11 @@ mod tests {
             press(&mut a, b, Press::Short, &clock, 1000);
         }
         assert!(matches!(a.state, State::Snoozed { .. }), "short presses leave it snoozed");
-        assert!(a.holds_d());
-        press(&mut a, Button::D, Press::Long, &clock, 2000);
+        assert!(a.holds_c());
+        press(&mut a, Button::C, Press::Long, &clock, 2000);
         assert_eq!(a.state, State::Waiting);
         assert_eq!(a.get(0), Value::Toggle(true), "still on for tomorrow");
-        assert!(!a.holds_d());
+        assert!(!a.holds_c());
         a.tick(&ctx(&clock, 60 * 60_000));
         assert!(!a.is_ringing());
     }
@@ -384,7 +384,7 @@ mod tests {
         let mut a = on_at_seven();
         let clock = clock_at(0, 7, 0);
         a.tick(&ctx(&clock, 0));
-        press(&mut a, Button::D, Press::Long, &clock, 0);
+        press(&mut a, Button::C, Press::Long, &clock, 0);
         a.set(1, Value::Time { hour: 7, minute: 30 });
         a.tick(&ctx(&clock_at(0, 7, 30), 0));
         assert!(a.is_ringing());

@@ -7,9 +7,10 @@
 //!    repeats and the volume is at least a ramp from 30 % to full over a minute
 //! 1. **Notification** showing: C dismisses it, every other press is swallowed
 //! 2. **Menu** open: everything goes to the [menu](crate::menu)
-//! 3. **App view**: A / B switch apps, holding C opens the menu, and everything else
-//!    on A–D goes to the app: C (short) and D (all presses). While an app
-//!    [captures input](App::captures_input) (e.g. editing a value), it gets all of A–D
+//! 3. **App view**: A / B switch apps, holding D opens the menu, and everything else
+//!    on A–D goes to the app: all of C (tap: its action, hold: its "strong" action)
+//!    and D except holding it. While an app [captures input](App::captures_input)
+//!    (e.g. editing a value), it gets all of A–D
 //!
 //! Once the manager or an overlay uses a press, the rest of that press (repeats, the
 //! release) is swallowed too, so closing something never leaks a stray `Up` into the
@@ -93,9 +94,10 @@ pub trait App {
         false
     }
 
-    /// Whether holding D does something right now (e.g. the timer's edit). The
-    /// manager then shows the hold bar while D is held, as it does for C and the menu.
-    fn holds_d(&self) -> bool {
+    /// Whether holding C does something right now (e.g. the timer's edit, stopping an
+    /// alarm). The manager then shows the hold bar while C is held, as it always does
+    /// for D and the menu.
+    fn holds_c(&self) -> bool {
         false
     }
 
@@ -640,7 +642,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                 (Button::A, Press::Short) => self.switch_by(N - 1, false, now_ms),
                 (Button::B, Press::Short) => self.switch_by(1, true, now_ms),
                 (Button::A | Button::B, _) => {}
-                (Button::C, Press::Long) => {
+                (Button::D, Press::Long) => {
                     swallow();
                     self.mode = Mode::Menu;
                     self.menu = Menu::new();
@@ -663,7 +665,7 @@ impl<'a, const N: usize> Manager<'a, N> {
         self.apps[self.current].shown(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi });
     }
 
-    /// Draw the screen at `now_ms`. `buttons` is for the hold-C progress bar.
+    /// Draw the screen at `now_ms`. `buttons` is for the hold progress bar.
     pub fn render(&mut self, now_ms: u64, buttons: &Buttons, fb: &mut Framebuffer) {
         self.last_render_ms = now_ms;
         self.draw(now_ms, buttons, fb);
@@ -713,8 +715,8 @@ impl<'a, const N: usize> Manager<'a, N> {
                     self.next_alarm_sound_ms = now_ms + ALARM_SOUND_EVERY_MS;
                 }
                 self.apps[r].render(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi }, fb);
-                if self.apps[r].holds_d()
-                    && let Some(progress) = buttons.hold_progress(Button::D, now_ms)
+                if self.apps[r].holds_c()
+                    && let Some(progress) = buttons.hold_progress(Button::C, now_ms)
                 {
                     draw_hold_bar(progress, fb);
                 }
@@ -766,8 +768,8 @@ impl<'a, const N: usize> Manager<'a, N> {
                 let app = &self.apps[self.current];
                 if !app.captures_input() {
                     let held = buttons
-                        .hold_progress(Button::C, now_ms)
-                        .or(app.holds_d().then(|| buttons.hold_progress(Button::D, now_ms)).flatten());
+                        .hold_progress(Button::D, now_ms)
+                        .or(app.holds_c().then(|| buttons.hold_progress(Button::C, now_ms)).flatten());
                     if let Some(progress) = held {
                         draw_hold_bar(progress, fb);
                     }
@@ -861,7 +863,8 @@ mod tests {
     fn closing_the_menu_does_not_leak_the_release() {
         let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
         let mut m = Manager::new([&mut x, &mut y], 0);
-        m.handle(ev(Button::C, Press::Long), 0);
+        m.handle(ev(Button::D, Press::Long), 0);
+        m.handle(ev(Button::D, Press::Up), 50);
         short(&mut m, Button::D, 100);
         assert!(!m.in_menu());
         drop(m);
@@ -872,16 +875,17 @@ mod tests {
     fn opening_the_menu_keeps_the_rest_of_the_hold() {
         let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
         let mut m = Manager::new([&mut x, &mut y], 0);
-        m.handle(ev(Button::C, Press::Down), 0);
-        m.handle(ev(Button::C, Press::Long), 700);
-        m.handle(ev(Button::C, Press::Repeat), 800);
-        m.handle(ev(Button::C, Press::Up), 900);
+        m.handle(ev(Button::D, Press::Down), 0);
+        m.handle(ev(Button::D, Press::Long), 700);
+        m.handle(ev(Button::D, Press::Repeat), 800);
+        m.handle(ev(Button::D, Press::Up), 900);
+        assert!(m.in_menu(), "the rest of the hold didn't close it again");
         // The next press works normally again.
         short(&mut m, Button::D, 1000);
         assert!(!m.in_menu());
         drop(m);
         let got: Vec<_> = x.events.iter().map(|e| (e.button, e.press)).collect();
-        assert_eq!(got, [(Button::C, Press::Down)], "only the start of the hold reached the app");
+        assert_eq!(got, [(Button::D, Press::Down)], "only the start of the hold reached the app");
     }
 
     #[test]
@@ -923,37 +927,42 @@ mod tests {
     }
 
     #[test]
-    fn c_short_and_d_go_to_the_app() {
+    fn c_and_short_d_go_to_the_app() {
         let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
         let mut m = Manager::new([&mut x, &mut y], 0);
         short(&mut m, Button::C, 0);
         short(&mut m, Button::D, 0);
+        m.handle(ev(Button::C, Press::Down), 100);
+        m.handle(ev(Button::C, Press::Long), 800);
+        assert!(!m.in_menu(), "holding C is the app's");
         drop(m);
         let got: Vec<_> = x.events.iter().map(|e| (e.button, e.press)).collect();
         assert!(got.contains(&(Button::C, Press::Short)));
         assert!(got.contains(&(Button::D, Press::Short)));
+        assert!(got.contains(&(Button::C, Press::Long)));
     }
 
     #[test]
-    fn hold_c_opens_menu_and_d_closes_it() {
+    fn hold_d_opens_menu_and_d_closes_it() {
         let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
         let mut m = Manager::new([&mut x, &mut y], 0);
-        m.handle(ev(Button::C, Press::Down), 0);
-        m.handle(ev(Button::C, Press::Long), 700);
+        m.handle(ev(Button::D, Press::Down), 0);
+        m.handle(ev(Button::D, Press::Long), 700);
+        m.handle(ev(Button::D, Press::Up), 750);
         assert!(m.in_menu());
         short(&mut m, Button::B, 800);
         assert_eq!(m.current_name(), "X", "A/B don't switch apps in the menu");
         short(&mut m, Button::D, 900);
         assert!(!m.in_menu());
         drop(m);
-        assert!(!x.events.iter().any(|e| e.press == Press::Long), "long C is the manager's");
+        assert!(!x.events.iter().any(|e| e.press == Press::Long), "long D is the manager's");
     }
 
     #[test]
     fn menu_times_out() {
         let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
         let mut m = Manager::new([&mut x, &mut y], 0);
-        m.handle(ev(Button::C, Press::Long), 0);
+        m.handle(ev(Button::D, Press::Long), 0);
         screen(&mut m, MENU_TIMEOUT_MS - 1);
         assert!(m.in_menu());
         screen(&mut m, MENU_TIMEOUT_MS);
@@ -1031,12 +1040,12 @@ mod tests {
     }
 
     #[test]
-    fn capturing_app_gets_a_b_and_long_c() {
+    fn capturing_app_gets_a_b_and_long_d() {
         let mut s = Special { capturing: true, alert_at: None, events: Vec::new() };
         let mut x = Rec::new("X", Rgb888::RED);
         let mut m = Manager::new([&mut s, &mut x], 0);
         m.handle(ev(Button::B, Press::Short), 0);
-        m.handle(ev(Button::C, Press::Long), 0);
+        m.handle(ev(Button::D, Press::Long), 0);
         assert_eq!(m.current_name(), "S", "no switch");
         assert!(!m.in_menu(), "no menu");
         drop(m);
@@ -1086,9 +1095,9 @@ mod tests {
         let mut x = Rec::new("X", Rgb888::RED);
         let mut m = Manager::new([&mut clock, &mut x], 0);
 
-        m.handle(ev(Button::C, Press::Down), 0);
-        m.handle(ev(Button::C, Press::Long), 700);
-        m.handle(ev(Button::C, Press::Up), 800);
+        m.handle(ev(Button::D, Press::Down), 0);
+        m.handle(ev(Button::D, Press::Long), 700);
+        m.handle(ev(Button::D, Press::Up), 800);
         assert!(m.in_menu());
 
         // SECS is first: flip it off.
@@ -1180,10 +1189,10 @@ mod tests {
         screen(&mut m, ALARM_RAMP_MS + 10);
         assert_eq!(m.take_sound(), Some(Sound::Pop));
 
-        // Holding D dismisses; volume back to the setting.
-        m.handle(ev(Button::D, Press::Down), ALARM_RAMP_MS + 100);
-        m.handle(ev(Button::D, Press::Long), ALARM_RAMP_MS + 600);
-        m.handle(ev(Button::D, Press::Up), ALARM_RAMP_MS + 700);
+        // Holding C dismisses; volume back to the setting.
+        m.handle(ev(Button::C, Press::Down), ALARM_RAMP_MS + 100);
+        m.handle(ev(Button::C, Press::Long), ALARM_RAMP_MS + 600);
+        m.handle(ev(Button::C, Press::Up), ALARM_RAMP_MS + 700);
         screen(&mut m, ALARM_RAMP_MS + 800);
         assert_eq!(m.volume(), 1.0 / f32::from(levels::STEPS));
         assert_eq!(m.current_name(), "ALARM");

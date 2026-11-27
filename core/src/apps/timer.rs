@@ -4,7 +4,7 @@
 //! | ------------ | ----------------- | ------- | ------ | -------------------- |
 //! | C            | start             | pause   | resume | save                 |
 //! | D            | –                 | reset   | reset  | cancel               |
-//! | hold D       | edit the duration | –       | –      | –                    |
+//! | hold C       | edit the duration | –       | –      | –                    |
 //! | A / B        | (switch apps)     | (switch apps) | (switch apps) | −/+ 1 minute, hold to repeat |
 //!
 //! The remaining time shows as `MM:SS` with a bar along the bottom row that shrinks.
@@ -90,7 +90,7 @@ fn format_number(n: i32) -> Text {
     out
 }
 
-/// The duration, also editable in the app (hold D). In the menu so it is saved.
+/// The duration, also editable in the app (hold C). In the menu so it is saved.
 impl Settings for Timer {
     fn list(&self) -> &'static [Setting] {
         SETTINGS
@@ -120,7 +120,7 @@ impl App for Timer {
         matches!(self.state, State::Editing { .. })
     }
 
-    fn holds_d(&self) -> bool {
+    fn holds_c(&self) -> bool {
         self.state == State::Stopped
     }
 
@@ -130,7 +130,7 @@ impl App for Timer {
             (State::Stopped, Button::C, Press::Short) => State::Running {
                 ends_ms: now + self.duration_ms(),
             },
-            (State::Stopped, Button::D, Press::Long) => State::Editing { minutes: self.minutes },
+            (State::Stopped, Button::C, Press::Long) => State::Editing { minutes: self.minutes },
 
             (State::Running { ends_ms }, Button::C, Press::Short) => State::Paused {
                 left_ms: ends_ms.saturating_sub(now),
@@ -144,12 +144,12 @@ impl App for Timer {
             (State::Editing { minutes }, Button::B, Press::Down | Press::Repeat) => State::Editing {
                 minutes: (minutes + 1).min(MAX_MIN),
             },
+            // Saving takes a fresh tap of C: the rest of the hold that started editing
+            // (its repeats and release) can't produce one, so it never saves early.
             (State::Editing { minutes }, Button::C, Press::Short) => {
                 self.minutes = minutes;
                 State::Stopped
             }
-            // The rest of the hold that started editing (repeats, release) is not a
-            // cancel: only a fresh short press is.
             (State::Editing { .. }, Button::D, Press::Short) => State::Stopped,
 
             (state, _, _) => state,
@@ -249,11 +249,11 @@ mod tests {
     #[test]
     fn edit_with_a_and_b_then_save() {
         let mut t = Timer::new();
-        press(&mut t, Button::D, Press::Long, 0);
+        press(&mut t, Button::C, Press::Long, 0);
         assert!(t.captures_input());
-        // The rest of the hold doesn't cancel.
-        press(&mut t, Button::D, Press::Repeat, 100);
-        press(&mut t, Button::D, Press::Up, 200);
+        // The rest of the hold neither saves nor cancels.
+        press(&mut t, Button::C, Press::Repeat, 100);
+        press(&mut t, Button::C, Press::Up, 200);
         assert!(t.captures_input());
 
         press(&mut t, Button::B, Press::Down, 300);
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn edit_cancel_keeps_the_old_duration() {
         let mut t = Timer::new();
-        press(&mut t, Button::D, Press::Long, 0);
+        press(&mut t, Button::C, Press::Long, 0);
         press(&mut t, Button::B, Press::Down, 100);
         short(&mut t, Button::D, 200);
         assert_eq!(t.minutes, DEFAULT_MIN);
@@ -279,13 +279,13 @@ mod tests {
     #[test]
     fn edit_stays_in_range() {
         let mut t = Timer::new();
-        press(&mut t, Button::D, Press::Long, 0);
+        press(&mut t, Button::C, Press::Long, 0);
         for _ in 0..20 {
             press(&mut t, Button::A, Press::Repeat, 0);
         }
         short(&mut t, Button::C, 0);
         assert_eq!(t.minutes, 1);
-        press(&mut t, Button::D, Press::Long, 0);
+        press(&mut t, Button::C, Press::Long, 0);
         for _ in 0..200 {
             press(&mut t, Button::B, Press::Repeat, 0);
         }
@@ -297,7 +297,7 @@ mod tests {
     fn no_editing_while_running() {
         let mut t = Timer::new();
         short(&mut t, Button::C, 0);
-        press(&mut t, Button::D, Press::Long, 1000);
+        press(&mut t, Button::C, Press::Long, 1000);
         assert!(!t.captures_input());
     }
 

@@ -96,6 +96,14 @@ A–D mean the same everywhere:
 | C      | OK / do it            |
 | D      | back / cancel         |
 
+|       | Tap                          | Hold                                   |
+| ----- | ---------------------------- | -------------------------------------- |
+| **C** | the app's action             | the app's "strong" action (confirm, edit, stop) |
+| **D** | back / the app's 2nd action  | **the menu**, from any app             |
+
+C belongs to the app; holding D steps out to the system. Inside the menu,
+tapping D goes back, so holding D in and tapping D out are symmetric.
+
 The side buttons are system-wide and never reach apps; the manager handles them
 whatever is showing:
 
@@ -107,7 +115,7 @@ whatever is showing:
   it; alerts (timer, alarm) wake it by themselves
 
 Presses are events (`core::input`): `Down` → `Short` or `Long` → `Repeat`… →
-`Up`. Long press is 700 ms, repeat every 100 ms.
+`Up`. Long press and repeat timing: `LONG_MS` / `REPEAT_MS` in `core/src/input.rs`.
 
 ### States
 
@@ -118,7 +126,7 @@ Presses are events (`core::input`): `Down` → `Short` or `Long` → `Repeat`…
  ┌──────────┐  A / B   ┌────────────────────┐
  │ App view │ ───────► │ "TIMER" name slide │ ── 1 s ──► App view (next app)
  └──────────┘          └────────────────────┘
-      │  hold C (bar fills along the bottom row)
+      │  hold D (bar fills along the bottom row)
       ▼
  ┌──────────┐   C   ┌──────────┐   C   ┌────────────┐
  │   Menu   │ ────► │ Submenu  │ ────► │ Edit value │
@@ -130,7 +138,7 @@ Presses are events (`core::input`): `Down` → `Short` or `Long` → `Repeat`…
 ```
 
 - **App view:** A/B switch apps directly (the name slides in). C is the app's
-  main action, D its second one. Hold C for the menu
+  main action (hold C: its strong action), D its second one. Hold D for the menu
 - **Menu:** one item at a time. The current app's settings come first, then
   `APPS` (order, on/off, home app) and `SYSTEM` (time, time zone, auto
   brightness, Wi-Fi, version)
@@ -138,7 +146,7 @@ Presses are events (`core::input`): `Down` → `Short` or `Long` → `Repeat`…
   Times are edited field by field. Nothing is saved until confirmed
 - **Overlays beat everything, menus included:**
   - Notification: C dismisses; the press is not passed on
-  - Ringing alarm: any short press snoozes, hold D dismisses. Wakes the display
+  - Ringing alarm: any short press snoozes, hold C dismisses. Wakes the display
 - **Idle:** after N minutes without a press, go back to the home app (clock by
   default)
 
@@ -147,8 +155,9 @@ Presses are events (`core::input`): `Down` → `Short` or `Long` → `Repeat`…
 - **Input routing order:** alarm → notification → menu → app. An app only sees
   presses nothing above it used. Once something uses a press, it also gets the
   rest of it (repeats, release), so nothing stray leaks underneath
-- **Apps get** C short presses and all of D. A/B and long C belong to the manager
-- **Small in-app edits are fine** (e.g. the timer's duration: hold D, A/B, C to
+- **Apps get** all of C, and D except holding it. A/B and holding D belong to the
+  manager
+- **Small in-app edits are fine** (e.g. the timer's duration: hold C, A/B, C to
   save, D to cancel). While editing, the app captures all of A–D. Settings that
   you set once still go in the menu
 - **Apps run in the background:** every app is ticked every frame. An app can
@@ -284,12 +293,12 @@ The device switches between summer and winter time by itself.
 - [x] Clock app: `HH:MM:SS`, date on C. Time from the build (board) or the
   Mac (simulator) until the CLI can set it
 - [x] Time zones with daylight saving (POSIX TZ strings, `magicbar time sync`)
-- [x] Timer app: C start/pause, D reset, hold D to edit the duration with A/B.
+- [x] Timer app: C start/pause, D reset, hold C to edit the duration with A/B.
   Chimes in the background (first sound: synth notes from `core::sound`)
 - [x] Alarm app: `ON`, `TIME`, `DAYS`, `SNOOZE` in the menu; takes over screen
-  and buttons while ringing (any short press snoozes, hold D dismisses); volume ramps
+  and buttons while ringing (any short press snoozes, hold C dismisses); volume ramps
   from 30 % even when muted; gives up after 10 minutes. After snooze/dismiss
-  the alarm app comes to the front; hold D there stops a snooze
+  the alarm app comes to the front; hold C there stops a snooze
 - [x] On-device settings menu: app settings, then `SYSTEM` (time, date, UTC
   offset). Clock has `SECS` and `24H`. Not saved across reboots until flash
 - [x] Settings in flash (`core::persist`): every menu setting plus time zone,
@@ -363,6 +372,7 @@ driver) on PIO1, DMA channel 3. The chip's own firmware (~230 KiB) is built in.
   so the simulator runs them. `scene` became `core`
 - Flows: A/B/C/D = prev/next/OK/back everywhere, direct A/B app switching,
   hold C for the menu, apps declare settings and a shared menu edits them
+- Swapped: hold **D** for the menu; hold C is the app's (alarm stop, timer edit)
 - Apps may have small in-app edits (capture A–D while editing); one-off settings
   go in the menu
 - Sounds are note sequences in `core`; the firmware plays them on the synth

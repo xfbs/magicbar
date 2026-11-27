@@ -5,6 +5,8 @@
 //! 0. **Ringing** app (an alarm): it gets A–D and SLEEP, and the screen, whatever
 //!    app is current. BRIGHT± / VOL± still work. While it rings the alarm sound
 //!    repeats and the volume is at least a ramp from 30 % to full over a minute
+//! 0½. **Login question** (`LOGIN? laptop`, from the server): hold C accepts, tap D
+//!    declines, other presses are swallowed; nobody answering in 2 minutes declines
 //! 1. **Notification** showing: C dismisses it, every other press is swallowed. A
 //!    *passing* one (e.g. Pomodoro's "BREAK") scrolls once and goes by itself, and a
 //!    press clears it and still reaches the app
@@ -35,7 +37,7 @@ use embedded_graphics::{prelude::*, primitives::Rectangle};
 
 use crate::input::{Button, Buttons, Event, Press};
 use crate::levels::{self, Level};
-use crate::menu::{self, Menu, Outcome, Sources};
+use crate::menu::{self, Menu, Outcome, Sources, SystemAction};
 use crate::persist::{self, Key, Snapshot};
 use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::sound::Sound;
@@ -154,6 +156,10 @@ pub const SOUND_REPEAT_MS: u64 = 5000;
 /// …this many times at most (about a minute), then it stays quiet.
 pub const SOUND_REPEATS: u8 = 12;
 
+/// A login question nobody answers goes away after this long (the server waits 125 s).
+pub const LOGIN_PROMPT_MS: u64 = 120_000;
+const LOGIN_COLOR: Rgb888 = Rgb888::new(255, 170, 60);
+
 /// Volume pops come at most this often while holding VOL±.
 pub const POP_EVERY_MS: u64 = 150;
 /// The alarm sound repeats this often while ringing.
@@ -222,6 +228,14 @@ fn push_notification(
         sounds_left: if sound.is_some() { plays } else { 0 },
         next_sound_ms: 0,
     });
+}
+
+/// Someone wants to log in: asked on the screen until answered.
+#[derive(Clone, Debug)]
+struct LoginPrompt {
+    id: u32,
+    marquee: Marquee,
+    since_ms: u64,
 }
 
 /// One setting, from [`Manager::entry`]: for the CLI, which lists and changes them by
@@ -305,6 +319,10 @@ pub struct Manager<'a, const N: usize> {
     server: ServerStatus,
     /// Whether to set the clock from NTP (the firmware does the network part).
     ntp: bool,
+    /// A system action chosen in the menu, for the firmware.
+    action: Option<SystemAction>,
+    login_prompt: Option<LoginPrompt>,
+    login_answer: Option<(u32, bool)>,
     /// Brightness step, `MIN_BRIGHTNESS..=STEPS`.
     brightness: u8,
     /// Volume step, `0..=STEPS`.
@@ -339,6 +357,9 @@ impl<'a, const N: usize> Manager<'a, N> {
             wifi: WifiStatus::new(),
             server: ServerStatus::new(),
             ntp: true,
+            action: None,
+            login_prompt: None,
+            login_answer: None,
             brightness: levels::STEPS / 2,
             volume: levels::STEPS / 2,
             display_on: true,
@@ -360,6 +381,32 @@ impl<'a, const N: usize> Manager<'a, N> {
     /// The wall clock, to set the time or time zone.
     pub fn clock_mut(&mut self) -> &mut WallClock {
         &mut self.clock
+    }
+
+    /// Ask on the screen whether `name` may log in (question `id`, from the server).
+    pub fn ask_login(&mut self, id: u32, name: &str, now_ms: u64) {
+        let mut text: heapless::String<64> = heapless::String::new();
+        let _ = core::fmt::write(&mut text, format_args!("LOGIN? {name}  hold C: yes  D: no"));
+        self.login_prompt = Some(LoginPrompt { id, marquee: Marquee::new(&text, LOGIN_COLOR), since_ms: now_ms });
+        self.display_on = true;
+        self.sound = Some(Sound::Chime);
+    }
+
+    /// The answer to a login question, once given: (question id, accepted). A question
+    /// nobody answers just goes away (the server notices).
+    pub fn take_login_answer(&mut self) -> Option<(u32, bool)> {
+        self.login_answer.take()
+    }
+
+    /// Whether a login question is showing.
+    pub fn asking_login(&self) -> bool {
+        self.login_prompt.is_some()
+    }
+
+    /// A system action chosen in the menu (`LOGOUT ALL`, `CODE NEW`), if any. The
+    /// firmware says how it went (with [`Manager::notify`]): it needs the server.
+    pub fn take_action(&mut self) -> Option<SystemAction> {
+        self.action.take()
     }
 
     /// Whether the clock should be set from network time (NTP). On by default.
@@ -596,6 +643,28 @@ impl<'a, const N: usize> Manager<'a, N> {
             return;
         }
 
+        // A login question: hold C accepts, tap D declines, the rest is swallowed.
+        if self.ringing().is_none()
+            && let Some(prompt) = &self.login_prompt
+            && matches!(event.button, Button::A | Button::B | Button::C | Button::D | Button::Sleep)
+        {
+            self.last_input_ms = now_ms;
+            let answer = match (event.button, event.press) {
+                (Button::C, Press::Long) => Some(true),
+                (Button::D, Press::Short) => Some(false),
+                _ => None,
+            };
+            if let Some(accepted) = answer {
+                self.login_answer = Some((prompt.id, accepted));
+                self.login_prompt = None;
+                let text = if accepted { "LOGGED IN" } else { "DECLINED" };
+                push_notification(&mut self.notifications, text, LOGIN_COLOR, None, 0, true);
+                // Answered: the rest of this press mustn't reach whatever is underneath.
+                self.swallowed[index] = event.press != Press::Up;
+            }
+            return;
+        }
+
         // A ringing alarm gets A–D and SLEEP, whatever is showing. Once it stops (snooze
         // or dismiss), the rest of that press is used up, and its app comes to the
         // front: after a snooze, the countdown and the way to stop it are right there.
@@ -653,12 +722,16 @@ impl<'a, const N: usize> Manager<'a, N> {
 
         match self.mode {
             Mode::Menu => {
-                let mut system = menu::System { clock: &mut self.clock, now_ms, ntp: &mut self.ntp };
-                let mut sources = Sources {
-                    app: self.apps[self.current].settings(),
-                    system: &mut system,
+                let outcome = {
+                    let mut system =
+                        menu::System { clock: &mut self.clock, now_ms, ntp: &mut self.ntp, action: &mut self.action };
+                    let mut sources = Sources {
+                        app: self.apps[self.current].settings(),
+                        system: &mut system,
+                    };
+                    self.menu.handle(event, &mut sources)
                 };
-                if self.menu.handle(event, &mut sources) == Outcome::Close {
+                if outcome == Outcome::Close {
                     swallow();
                     self.mode = Mode::App;
                 }
@@ -758,6 +831,18 @@ impl<'a, const N: usize> Manager<'a, N> {
             }
         }
 
+        if let Some(prompt) = &mut self.login_prompt {
+            if now_ms.saturating_sub(prompt.since_ms) >= LOGIN_PROMPT_MS {
+                self.login_prompt = None; // nobody answered: the server says so
+            } else {
+                let Ok(_) = prompt.marquee.render(now_ms, true, fb);
+                if let Some(progress) = buttons.hold_progress(Button::C, now_ms) {
+                    draw_hold_bar(progress, fb);
+                }
+                return;
+            }
+        }
+
         if let Some(n) = self.notifications.front_mut() {
             if let Some(sound) = n.sound
                 && n.sounds_left > 0
@@ -778,7 +863,7 @@ impl<'a, const N: usize> Manager<'a, N> {
 
         match self.mode {
             Mode::Menu => {
-                let mut system = menu::System { clock: &mut self.clock, now_ms, ntp: &mut self.ntp };
+                let mut system = menu::System { clock: &mut self.clock, now_ms, ntp: &mut self.ntp, action: &mut self.action };
                 let mut sources = Sources {
                     app: self.apps[self.current].settings(),
                     system: &mut system,
@@ -1282,6 +1367,61 @@ mod tests {
         assert_eq!(m.set_entry("system", "ntp", Value::Toggle(false)), Ok(()));
         assert!(!m.ntp_enabled());
         assert!(m.snapshot().contains(&(persist::key("SYS", "NTP"), Value::Toggle(false))), "saved");
+    }
+
+    #[test]
+    fn login_question_accept_with_hold_c() {
+        let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
+        let mut m = Manager::new([&mut x, &mut y], 0);
+        short(&mut m, Button::Sleep, 0); // display off: the question wakes it
+        m.ask_login(7, "laptop", 100);
+        assert!(m.display_on());
+        assert_eq!(m.take_sound(), Some(Sound::Chime));
+        assert_ne!(screen(&mut m, 2000).pixel(0, 0), Rgb888::RED, "the question covers the app");
+
+        short(&mut m, Button::B, 3000); // ignored: no app switch
+        short(&mut m, Button::C, 3100); // a tap isn't an answer
+        assert_eq!(m.current_name(), "X");
+        assert!(m.asking_login());
+
+        m.handle(ev(Button::C, Press::Down), 4000);
+        m.handle(ev(Button::C, Press::Long), 4500);
+        m.handle(ev(Button::C, Press::Up), 4600);
+        assert_eq!(m.take_login_answer(), Some((7, true)));
+        assert!(!m.asking_login());
+        drop(m);
+        assert!(x.events.is_empty(), "nothing reached the app: {:?}", x.events);
+    }
+
+    #[test]
+    fn login_question_decline_or_ignore() {
+        let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
+        let mut m = Manager::new([&mut x, &mut y], 0);
+        m.ask_login(1, "laptop", 0);
+        short(&mut m, Button::D, 100);
+        assert_eq!(m.take_login_answer(), Some((1, false)));
+
+        m.ask_login(2, "laptop", 1000);
+        screen(&mut m, 1000 + LOGIN_PROMPT_MS - 1);
+        assert!(m.asking_login());
+        screen(&mut m, 1000 + LOGIN_PROMPT_MS);
+        assert!(!m.asking_login(), "gone after 2 minutes");
+        assert_eq!(m.take_login_answer(), None, "no answer: the server says so");
+    }
+
+    #[test]
+    fn logout_all_from_the_menu() {
+        let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
+        let mut m = Manager::new([&mut x, &mut y], 0);
+        m.handle(ev(Button::D, Press::Long), 0); // menu: X has no settings, so SYSTEM first
+        m.handle(ev(Button::D, Press::Up), 10);
+        short(&mut m, Button::C, 100); // open SYSTEM
+        for _ in 0..4 {
+            short(&mut m, Button::A, 200); // TIME → DATE → UTC → NTP → LOGOUT
+        }
+        assert_eq!(m.take_action(), None);
+        short(&mut m, Button::C, 300);
+        assert_eq!(m.take_action(), Some(SystemAction::LogoutAll));
     }
 
     #[test]

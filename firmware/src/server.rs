@@ -25,7 +25,7 @@ use embassy_sync::once_lock::OnceLock;
 use embassy_time::{Duration, Timer, with_timeout};
 use embedded_io_async::Write as _;
 use log::{info, warn};
-use magicbar_core::net::{Backoff, Reason, ServerConfig, ServerState, ServerStatus};
+use magicbar_core::net::{Backoff, LoginCode, Reason, ServerConfig, ServerState, ServerStatus};
 use magicbar_protocol::link::{self, FromDevice, Hello, Role, ToDevice, Welcome};
 use magicbar_protocol::{Error, Name, Response, VERSION, fingerprint};
 
@@ -52,10 +52,43 @@ pub enum Command {
         /// Its name.
         name: Name,
     },
+    /// The answer to a login question.
+    LoginAnswer {
+        /// From the question.
+        id: u32,
+        /// Accepted on the device?
+        accepted: bool,
+    },
+    /// Ask the server for a new login code.
+    NewCode,
+    /// Ask the server to drop every login.
+    LogoutAll,
 }
 
 /// Commands for the server task.
 pub static COMMANDS: Channel<CriticalSectionRawMutex, Command, 4> = Channel::new();
+
+/// Things the server said that the main loop handles.
+#[derive(Clone, Debug)]
+pub enum Event {
+    /// A new login code: save it.
+    Code(LoginCode),
+    /// May `name` log in? Ask on the screen.
+    ConfirmLogin {
+        /// Echo in the answer.
+        id: u32,
+        /// Who.
+        name: Name,
+    },
+}
+
+/// Events for the main loop.
+pub static EVENTS: Channel<CriticalSectionRawMutex, Event, 4> = Channel::new();
+
+/// The login code loaded from flash at boot.
+pub fn set_code(code: LoginCode) {
+    STATUS.lock(|s| s.borrow_mut().code = code);
+}
 
 static STATUS: Mutex<CriticalSectionRawMutex, RefCell<ServerStatus>> = Mutex::new(RefCell::new(ServerStatus::new()));
 static CONFIG: Mutex<CriticalSectionRawMutex, RefCell<Option<ServerConfig>>> = Mutex::new(RefCell::new(None));
@@ -170,6 +203,8 @@ async fn session(
     set_state(ServerState::Connected);
     backoff.reset();
     info!("server connected (key {})", fingerprint(&cfg.key));
+    let has_code = STATUS.lock(|s| !s.borrow().code.is_empty());
+    send(&mut link, &mut socket, &FromDevice::Ready { has_code }).await?;
 
     loop {
         // Frames already received first; then wait for more, a command, or silence.
@@ -178,6 +213,18 @@ async fn session(
             frames.consume(len);
             let reply = match message.map_err(|_| reason("bad message"))? {
                 ToDevice::Ping => FromDevice::Pong,
+                ToDevice::SetCode { code } => {
+                    info!("new login code from the server");
+                    let code = LoginCode::try_from(code.as_str()).unwrap_or_default();
+                    set_code(code.clone());
+                    EVENTS.send(Event::Code(code)).await;
+                    continue;
+                }
+                ToDevice::ConfirmLogin { id, name } => {
+                    info!("login question from the server: {}", name.as_str());
+                    EVENTS.send(Event::ConfirmLogin { id, name }).await;
+                    continue;
+                }
                 ToDevice::Request { id, request } => {
                     let response = if request.usb_only() {
                         Response::Error(Error::BadRequest)
@@ -198,6 +245,11 @@ async fn session(
                 info!("telling the server: CLI {} may use this device", fingerprint(&cli_key));
                 send(&mut link, &mut socket, &FromDevice::AddLogin { cli_key, name }).await?;
             }
+            Either3::Second(Command::LoginAnswer { id, accepted }) => {
+                send(&mut link, &mut socket, &FromDevice::LoginAnswer { id, accepted }).await?;
+            }
+            Either3::Second(Command::NewCode) => send(&mut link, &mut socket, &FromDevice::NewCode).await?,
+            Either3::Second(Command::LogoutAll) => send(&mut link, &mut socket, &FromDevice::LogoutAll).await?,
             Either3::Third(()) => return Err(reason("server went silent")),
         }
     }

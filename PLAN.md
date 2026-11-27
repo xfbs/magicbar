@@ -379,8 +379,12 @@ driver) on PIO1, DMA channel 3. The chip's own firmware (~230 KiB) is built in.
   (`magicbar usb login desk`: the device vouches for the CLI over its own link).
   `magicbar usb server set` (USB only). Network app shows the server link. The
   pin moves to C
-- [ ] **C Logins:** pin, `LOGIN?` on the device, CLI logins, `logins`, revoke,
-  `LOGOUT ALL`, USB shortcut, expiry
+- [x] **C Logins:** login code `XXXX-XXXX-XXXX` (4 characters find the device,
+  8 secret; the server keeps an Argon2 hash; no `0 O 1 I`), shown in the Network
+  app. `magicbar login desk CODE` → `LOGIN? laptop` on the device (hold C yes,
+  tap D no, 2 min) → saved. 5 wrong codes per device per minute. `magicbar desk
+  logins`, `magicbar desk logout WHO`, `magicbar logout desk`. Menu `SYSTEM ›
+  LOGOUT ALL` and `CODE NEW` (say `NO SERVER` when not connected). 30-day expiry
 - [ ] **D Calendar:** server fetches iCal links, expands repeats, sends the next
   24 h (≤ 20 events) when they change; device Calendar app shows the next event
   and makes its own reminders (work offline). Events in RAM first

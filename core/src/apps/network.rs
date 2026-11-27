@@ -79,6 +79,9 @@ fn server_details(server: &ServerStatus, out: &mut heapless::String<128>) {
         }
         ServerState::Connected => {
             let _ = out.push_str("  server ok");
+            if !server.code.is_empty() {
+                let _ = write!(out, "  login code {}", server.code);
+            }
         }
         ServerState::Retrying { reason } => {
             let _ = write!(out, "  server: {reason}");
@@ -232,9 +235,21 @@ mod tests {
             (ServerState::Retrying { reason: Reason::try_from("no route").unwrap() }, "  server: no route"),
         ] {
             let mut line = heapless::String::new();
-            server_details(&ServerStatus { address: address.clone(), state }, &mut line);
+            server_details(&ServerStatus { address: address.clone(), state, code: Default::default() }, &mut line);
             assert_eq!(line.as_str(), text);
         }
+    }
+
+    #[test]
+    fn login_code_shows_when_connected() {
+        let mut line = heapless::String::new();
+        let status = ServerStatus {
+            address: crate::net::Address::try_from("magicbar.example").unwrap(),
+            state: ServerState::Connected,
+            code: crate::net::LoginCode::try_from("7Q2K-M9XD-4H6P").unwrap(),
+        };
+        server_details(&status, &mut line);
+        assert_eq!(line.as_str(), "  server ok  login code 7Q2K-M9XD-4H6P");
     }
 
     #[test]

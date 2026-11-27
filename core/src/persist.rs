@@ -20,7 +20,7 @@ use sequential_storage::map::{MapConfig, MapStorage, SerializationError, Value a
 
 use crate::app::Manager;
 use crate::identity::SecretKey;
-use crate::net::{Address, Credentials, Password, ServerConfig, Ssid};
+use crate::net::{Address, Credentials, LoginCode, Password, ServerConfig, Ssid};
 use crate::settings::Value;
 use crate::zone::{TimeZone, ZoneText};
 
@@ -59,6 +59,8 @@ pub const TIME_KEY: Key = key("SYS", "UNIX_MS");
 pub const ZONE_KEY: Key = key("SYS", "ZONE");
 /// Where the device's secret key is kept (made once, on first boot).
 pub const DEVICE_KEY: Key = key("SYS", "DEVICE_KEY");
+/// Where the device's login code is kept (given by the server).
+pub const CODE_KEY: Key = key("SYS", "LOGIN_CODE");
 /// Where the server address and key are kept. An empty address means "none".
 pub const SERVER_KEY: Key = key("SYS", "SERVER");
 /// Where the Wi-Fi network is kept. An empty name means "forgotten".
@@ -82,6 +84,8 @@ pub enum Stored {
     SecretKey(SecretKey),
     /// Which server to connect to.
     Server(ServerConfig),
+    /// The login code the server gave this device.
+    Code(LoginCode),
 }
 
 // Tags for the stored bytes. Never reuse a number: old flash contents would be misread.
@@ -95,6 +99,7 @@ const TAG_ZONE: u8 = 17;
 const TAG_WIFI: u8 = 18;
 const TAG_SECRET_KEY: u8 = 19;
 const TAG_SERVER: u8 = 20;
+const TAG_CODE: u8 = 21;
 
 impl<'a> StoredValue<'a> for Stored {
     fn serialize_into(&self, buffer: &mut [u8]) -> Result<usize, SerializationError> {
@@ -104,6 +109,10 @@ impl<'a> StoredValue<'a> for Stored {
             Stored::Zone(text) => {
                 put(&[TAG_ZONE, text.len() as u8])?;
                 put(text.as_bytes())?;
+            }
+            Stored::Code(code) => {
+                put(&[TAG_CODE, code.len() as u8])?;
+                put(code.as_bytes())?;
             }
             Stored::Server(c) => {
                 put(&[TAG_SERVER])?;
@@ -167,6 +176,11 @@ impl<'a> StoredValue<'a> for Stored {
                 let len = usize::from(take(1)?[0]);
                 let text = core::str::from_utf8(&rest[1..].get(..len).ok_or(BAD)?).map_err(|_| BAD)?;
                 (Stored::Zone(ZoneText::try_from(text).map_err(|_| BAD)?), 2 + len)
+            }
+            TAG_CODE => {
+                let len = usize::from(take(1)?[0]);
+                let text = core::str::from_utf8(rest.get(1..1 + len).ok_or(BAD)?).map_err(|_| BAD)?;
+                (Stored::Code(LoginCode::try_from(text).map_err(|_| BAD)?), 2 + len)
             }
             TAG_SERVER => {
                 let key: [u8; 32] = take(32)?.try_into().map_err(|_| BAD)?;
@@ -482,6 +496,7 @@ pub(crate) mod tests {
             Stored::SecretKey([0xa5; 32]),
             Stored::Server(ServerConfig { address: Address::try_from("x".repeat(64).as_str()).unwrap(), key: [7; 32] }),
             Stored::Server(ServerConfig { address: Address::new(), key: [0; 32] }),
+            Stored::Code(LoginCode::try_from("7Q2K-M9XD-4H6P").unwrap()),
         ];
         for v in values {
             let mut buf = [0u8; 128];

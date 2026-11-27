@@ -7,8 +7,10 @@ description = "The magicbar server: device connections, logins, forwarding"
 
 [dependencies]
 anyhow = "1"
+argon2 = { version = "0.5", features = ["rand", "std"] }
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.3"
+heapless = "0.9"
 magicbar-protocol = { version = "0.1.0", path = "../protocol", features = ["host"] }
 rand_core = "0.6"
 serde = { version = "1", features = ["derive"] }
@@ -17,5 +19,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 
 [dev-dependencies]
+heapless = "0.9"
 serde = "1"
 tempfile = "3"

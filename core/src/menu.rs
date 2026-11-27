@@ -38,6 +38,17 @@ pub struct System<'c> {
     pub now_ms: u64,
     /// Whether to set the clock from network time servers (NTP).
     pub ntp: &'c mut bool,
+    /// Set when an action is chosen (`LOGOUT ALL`, `CODE NEW`), for the firmware.
+    pub action: &'c mut Option<SystemAction>,
+}
+
+/// Things the system menu can ask the firmware to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemAction {
+    /// Drop every login (through the server).
+    LogoutAll,
+    /// Ask the server for a new login code.
+    NewCode,
 }
 
 const SYSTEM: &[Setting] = &[
@@ -53,6 +64,8 @@ const SYSTEM: &[Setting] = &[
         },
     },
     Setting { label: "NTP", kind: Kind::Toggle },
+    Setting { label: "LOGOUT", kind: Kind::Action("ALL") },
+    Setting { label: "CODE", kind: Kind::Action("NEW") },
 ];
 
 /// Minutes from UTC as `+1`, `-3:30`, `+5:45`, `0`.
@@ -94,7 +107,8 @@ impl Settings for System<'_> {
             0 => Value::Time { hour: t.hour, minute: t.minute },
             1 => Value::Date { year: t.year, month: t.month, day: t.day },
             2 => Value::Number(self.clock.utc_offset_min(self.now_ms)),
-            _ => Value::Toggle(*self.ntp),
+            3 => Value::Toggle(*self.ntp),
+            _ => Value::Toggle(false), // actions
         }
     }
 
@@ -113,6 +127,8 @@ impl Settings for System<'_> {
             // this drops any daylight-saving rule (`magicbar time sync` sets one).
             Value::Number(minutes) if index == 2 => self.clock.set_utc_offset_min(minutes),
             Value::Toggle(on) if index == 3 => *self.ntp = on,
+            Value::Toggle(true) if index == 4 => *self.action = Some(SystemAction::LogoutAll),
+            Value::Toggle(true) if index == 5 => *self.action = Some(SystemAction::NewCode),
             _ => {}
         }
     }
@@ -249,9 +265,10 @@ impl Menu {
                     self.page = Page::System;
                     self.cursor = 0;
                 }
-                Some((settings, i)) => match settings.get(i) {
-                    Value::Toggle(on) => settings.set(i, Value::Toggle(!on)),
-                    value => self.edit = Some(Edit { value, field: 0 }),
+                Some((settings, i)) => match (settings.list()[i].kind, settings.get(i)) {
+                    (Kind::Action(_), _) => settings.set(i, Value::Toggle(true)),
+                    (_, Value::Toggle(on)) => settings.set(i, Value::Toggle(!on)),
+                    (_, value) => self.edit = Some(Edit { value, field: 0 }),
                 },
             },
             (Button::D, Press::Short) => match self.page {
@@ -389,7 +406,7 @@ mod tests {
     fn toggle_flips_and_choice_edits() {
         let mut fake = Fake { on: false, choice: 0 };
         let mut clock = WallClock::new();
-        let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true };
+        let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true, action: &mut None };
         let mut src = Sources { app: Some(&mut fake), system: &mut system };
         let mut menu = Menu::new();
 
@@ -415,7 +432,7 @@ mod tests {
     #[test]
     fn system_page_and_back_out() {
         let mut clock = WallClock::new();
-        let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true };
+        let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true, action: &mut None };
         let mut src = Sources { app: None, system: &mut system };
         let mut menu = Menu::new();
         assert_eq!(menu.item(&src), Item::OpenSystem, "no app settings: SYSTEM first");
@@ -430,7 +447,7 @@ mod tests {
     fn set_the_time_on_the_device() {
         let mut clock = WallClock::new();
         clock.set_utc_offset_min(60);
-        let mut system = System { clock: &mut clock, now_ms: 5000, ntp: &mut true };
+        let mut system = System { clock: &mut clock, now_ms: 5000, ntp: &mut true, action: &mut None };
         let mut src = Sources { app: None, system: &mut system };
         let mut menu = Menu::new();
         short(&mut menu, Button::C, &mut src); // SYSTEM
@@ -452,7 +469,7 @@ mod tests {
         let mut clock = WallClock::new();
         let start = DateTime { year: 2026, month: 3, day: 10, hour: 14, minute: 20, second: 0, weekday: 0 };
         clock.set_local(0, &start);
-        let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true };
+        let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true, action: &mut None };
         let mut src = Sources { app: None, system: &mut system };
         let mut menu = Menu::new();
         short(&mut menu, Button::C, &mut src); // SYSTEM
@@ -471,7 +488,7 @@ mod tests {
     fn browse_screen() {
         let mut fake = Fake { on: true, choice: 1 };
         let mut clock = WallClock::new();
-        let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true };
+        let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true, action: &mut None };
         let mut src = Sources { app: Some(&mut fake), system: &mut system };
         let mut fb = Framebuffer::new();
         Menu::new().render(0, &mut src, &mut fb);

@@ -47,30 +47,32 @@ impl Target {
     pub fn open(&self) -> Result<Device> {
         match self {
             Target::Usb(n) => Device::open_usb(*n),
-            Target::Named(name) => {
-                let dir = config::dir();
-                let devices = config::Devices::load(&dir)?;
-                let Some(known) = devices.devices.get(name) else {
-                    let mut names: Vec<&str> = vec!["usb"];
-                    names.extend(devices.devices.keys().map(String::as_str));
-                    bail!(
-                        "unknown device {name:?}; known: {}. (With it plugged in: magicbar usb login {name})",
-                        names.join(", ")
-                    );
-                };
-                let (secret, _) = config::cli_key(&dir)?;
-                let remote = Remote::connect(
-                    &known.server,
-                    &config::unhex(&known.server_key)?,
-                    &secret,
-                    config::unhex(&known.key)?,
-                    name,
-                )?;
-                let mut device = Device::Remote(remote);
+            Target::Named(_) => {
+                let mut device = Device::Remote(self.open_remote()?);
                 device.check_version()?;
                 Ok(device)
             }
         }
+    }
+
+    /// Connect to the server for a named device (for what only the server knows,
+    /// such as who's logged in).
+    pub fn open_remote(&self) -> Result<Remote> {
+        let Target::Named(name) = self else {
+            bail!("that's kept on the server: use the device's name (see `magicbar devices`), not usb")
+        };
+        let dir = config::dir();
+        let devices = config::Devices::load(&dir)?;
+        let Some(known) = devices.devices.get(name) else {
+            let mut names: Vec<&str> = vec!["usb"];
+            names.extend(devices.devices.keys().map(String::as_str));
+            bail!(
+                "unknown device {name:?}; known: {}. (magicbar login {name} CODE, or with it plugged in: magicbar usb login {name})",
+                names.join(", ")
+            );
+        };
+        let (secret, _) = config::cli_key(&dir)?;
+        Remote::connect(&known.server, &config::unhex(&known.server_key)?, &secret, config::unhex(&known.key)?, name)
     }
 }
 

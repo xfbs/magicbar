@@ -45,6 +45,7 @@ async fn fake_device(mut stream: TcpStream, mut link: link::Transport) {
         let reply = match link::open::<ToDevice>(&mut link, &frame).unwrap() {
             ToDevice::Request { id, .. } => FromDevice::Response { id, response: Response::Done },
             ToDevice::Ping => FromDevice::Pong,
+            _ => continue, // login codes and questions: not needed here
         };
         send(&mut stream, &mut link, &reply).await;
     }

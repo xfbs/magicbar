@@ -170,6 +170,19 @@ pub enum ToDevice {
     },
     /// Still there? Answer with [`FromDevice::Pong`].
     Ping,
+    /// Your login code (keep it, show it): someone who has it can ask to log in.
+    SetCode {
+        /// Formatted, e.g. `7Q2K-M9XD-4H6P`.
+        code: Code,
+    },
+    /// Someone typed the right code: may they log in? Answer with
+    /// [`FromDevice::LoginAnswer`] (hold C: yes, tap D: no).
+    ConfirmLogin {
+        /// Echoed in the answer.
+        id: u32,
+        /// What they call themselves (their computer's name, or a browser).
+        name: Name,
+    },
 }
 
 /// Device → server.
@@ -191,6 +204,22 @@ pub enum FromDevice {
         /// What to call it in the list of logins.
         name: Name,
     },
+    /// Sent first after connecting: whether I have a login code (if not, make one).
+    Ready {
+        /// Whether a code is stored.
+        has_code: bool,
+    },
+    /// The answer to [`ToDevice::ConfirmLogin`] `id`.
+    LoginAnswer {
+        /// From the question.
+        id: u32,
+        /// Whether it was accepted on the device.
+        accepted: bool,
+    },
+    /// Make a new login code (the old one stops working; logins stay).
+    NewCode,
+    /// Drop every login for me.
+    LogoutAll,
 }
 
 /// CLI → server.
@@ -207,6 +236,34 @@ pub enum CliToServer {
     },
     /// Still there?
     Ping,
+    /// Log in to the device whose login code this is. Answered with
+    /// [`ServerToCli::LoginResult`] once someone has answered on the device (or not).
+    Login {
+        /// Echoed in the answer.
+        id: u32,
+        /// As typed (see [`normalize_code`]).
+        code: heapless::String<24>,
+        /// What the device should call this CLI.
+        name: Name,
+    },
+    /// Login `index` of `device` (0, 1, … until `None`). Only for a logged-in CLI.
+    ListLogins {
+        /// Echoed in the answer.
+        id: u32,
+        /// The device.
+        device: [u8; 32],
+        /// Which one.
+        index: u16,
+    },
+    /// End the login of `cli_key` (one's own, or another's) on `device`.
+    Revoke {
+        /// Echoed in the answer.
+        id: u32,
+        /// The device.
+        device: [u8; 32],
+        /// Whose login.
+        cli_key: [u8; 32],
+    },
 }
 
 /// Server → CLI.
@@ -228,6 +285,94 @@ pub enum ServerToCli {
     },
     /// Answer to [`CliToServer::Ping`].
     Pong,
+    /// Answer to [`CliToServer::Login`].
+    LoginResult {
+        /// From the request.
+        id: u32,
+        /// How it went.
+        result: LoginResult,
+    },
+    /// Answer to [`CliToServer::ListLogins`].
+    LoginEntry {
+        /// From the request.
+        id: u32,
+        /// The login, if there are that many.
+        entry: Option<LoginInfo>,
+    },
+    /// Answer to [`CliToServer::Revoke`].
+    Done {
+        /// From the request.
+        id: u32,
+    },
+}
+
+/// How a login attempt went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoginResult {
+    /// Accepted on the device: this CLI may use it from now on.
+    Accepted {
+        /// The device's public key, to address it with.
+        device: [u8; 32],
+    },
+    /// No device has that code.
+    WrongCode,
+    /// Too many wrong codes for this device lately: try again in a minute.
+    TooManyTries,
+    /// The device isn't connected, so nobody can confirm.
+    Offline,
+    /// Declined on the device.
+    Declined,
+    /// Nobody answered on the device in time.
+    NoAnswer,
+}
+
+/// One login, for listing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginInfo {
+    /// The CLI's public key.
+    pub cli_key: [u8; 32],
+    /// Its name.
+    pub name: Name,
+    /// When it logged in (Unix seconds).
+    pub added: u64,
+    /// When it was last used (Unix seconds).
+    pub last_used: Option<u64>,
+    /// From where.
+    pub last_ip: heapless::String<45>,
+}
+
+/// A login code, formatted: `7Q2K-M9XD-4H6P`.
+pub type Code = heapless::String<16>;
+
+/// Characters a login code uses: no `0`, `O`, `1`, `I`, which look alike.
+pub const CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+/// Characters in a code: 4 to find the device, 8 secret.
+pub const CODE_LEN: usize = 12;
+
+/// A code as typed (any case, with or without dashes or spaces) to its 12 characters;
+/// `None` if it isn't one.
+pub fn normalize_code(typed: &str) -> Option<heapless::String<CODE_LEN>> {
+    let mut out = heapless::String::new();
+    for c in typed.chars().filter(|c| !matches!(c, '-' | ' ')) {
+        let c = c.to_ascii_uppercase();
+        if !c.is_ascii() || !CODE_ALPHABET.contains(&(c as u8)) {
+            return None;
+        }
+        out.push(c).ok()?;
+    }
+    (out.len() == CODE_LEN).then_some(out)
+}
+
+/// 12 code characters as `XXXX-XXXX-XXXX`.
+pub fn format_code(chars: &str) -> Code {
+    let mut out = Code::new();
+    for (i, c) in chars.chars().enumerate() {
+        if i > 0 && i % 4 == 0 {
+            let _ = out.push('-');
+        }
+        let _ = out.push(c);
+    }
+    out
 }
 
 /// Why the server didn't deliver a request.
@@ -318,6 +463,16 @@ mod tests {
         let n = seal(&mut client, &FromDevice::Pong, &mut buf).unwrap();
         buf[n / 2] ^= 1;
         assert_eq!(open::<FromDevice>(&mut server, &buf[..n]), Err(LinkError::Crypto));
+    }
+
+    #[test]
+    fn codes() {
+        assert_eq!(normalize_code("7q2k-m9xd-4h6p").unwrap().as_str(), "7Q2KM9XD4H6P");
+        assert_eq!(normalize_code(" 7Q2K M9XD 4H6P ").unwrap().as_str(), "7Q2KM9XD4H6P");
+        assert_eq!(normalize_code("7Q2K-M9XD-4H60"), None, "0 isn't used");
+        assert_eq!(normalize_code("7Q2K-M9XD"), None, "too short");
+        assert_eq!(format_code("7Q2KM9XD4H6P").as_str(), "7Q2K-M9XD-4H6P");
+        assert_eq!(CODE_ALPHABET.iter().collect::<std::collections::BTreeSet<_>>().len(), 32, "no repeats");
     }
 
     #[test]

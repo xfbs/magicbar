@@ -24,7 +24,16 @@ magicbar usb server set 192.168.1.10:7700 <KEY>    # point the board at it (USB 
 magicbar usb server                                # → connected
 magicbar usb login desk                            # the board vouches for this CLI
 magicbar desk info                                 # now through the server, from anywhere
+
+# Without USB: the login code is in the board's Network app, after "server ok"
+magicbar login desk 7Q2K-M9XD-4H6P                 # hold C on the board to accept
+magicbar desk logins                               # who's logged in
+magicbar desk logout laptop                        # end someone's login
+magicbar logout desk                               # end yours and forget the device
 ```
+
+On the board, `SYSTEM › LOGOUT ALL` ends every login, and `SYSTEM › CODE NEW`
+replaces the login code.
 
 The first time, macOS may ask whether `magicbar-server` may accept incoming
 connections.

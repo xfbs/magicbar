@@ -118,6 +118,9 @@ pub enum ServerState {
     },
 }
 
+/// A login code, `XXXX-XXXX-XXXX`.
+pub type LoginCode = heapless::String<16>;
+
 /// The server connection, for the CLI and the Network app.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerStatus {
@@ -125,12 +128,14 @@ pub struct ServerStatus {
     pub address: Address,
     /// How it's going.
     pub state: ServerState,
+    /// This device's login code, once the server has given one (empty until then).
+    pub code: LoginCode,
 }
 
 impl ServerStatus {
     /// Nothing set.
     pub const fn new() -> Self {
-        Self { address: Address::new(), state: ServerState::Off }
+        Self { address: Address::new(), state: ServerState::Off, code: LoginCode::new() }
     }
 }
 

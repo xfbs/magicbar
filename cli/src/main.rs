@@ -26,8 +26,8 @@ use crate::device::{Device, Target};
     name = "magicbar",
     version,
     about = "Set up and control magicbars",
-    override_usage = "magicbar <DEVICE> <COMMAND>   (DEVICE: usb, usb:2, or a name)\n       magicbar devices",
-    after_help = "Device commands: info, settings, time, notify, logs, wifi, setup, reboot, bootsel.\nSee `magicbar usb --help`."
+    override_usage = "magicbar <DEVICE> <COMMAND>   (DEVICE: usb, usb:2, or a name)\n       magicbar devices\n       magicbar login NAME CODE\n       magicbar logout NAME",
+    after_help = "Device commands: info, settings, time, notify, logs, wifi, setup, server, login, logins, logout,\nreboot, bootsel. See `magicbar usb --help`."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -38,6 +38,28 @@ struct Cli {
 enum Top {
     /// Boards on USB, devices you know, and this CLI's key.
     Devices,
+    /// Log in to a device through a server with its login code (Network app); someone
+    /// at the device accepts by holding C.
+    Login {
+        /// What to call the device, e.g. `desk`.
+        name: String,
+        /// The code, e.g. `7Q2K-M9XD-4H6P` (case and dashes don't matter).
+        code: String,
+        /// The server, `host:port` (default: the one your other devices use).
+        #[arg(long)]
+        server: Option<String>,
+        /// The server's key (64 hex digits, printed when magicbar-server starts).
+        #[arg(long)]
+        server_key: Option<String>,
+        /// What the device calls this CLI (default: this computer's name).
+        #[arg(long = "as")]
+        label: Option<String>,
+    },
+    /// End this CLI's login to a device and forget it.
+    Logout {
+        /// The device's name.
+        name: String,
+    },
     /// `magicbar <DEVICE> <COMMAND>`.
     #[command(external_subcommand)]
     Device(Vec<String>),
@@ -106,6 +128,13 @@ enum Command {
         #[arg(long = "as")]
         label: Option<String>,
     },
+    /// Who is logged in to this device (through the server).
+    Logins,
+    /// End someone's login to this device: their name or key (see `logins`).
+    Logout {
+        /// Name or key fingerprint (`a1b2-c3d4`).
+        who: String,
+    },
     /// Restart the device (settings are saved first).
     Reboot,
     /// Restart the device into its USB boot mode, ready for `picotool load`.
@@ -153,6 +182,10 @@ enum TimeAction {
 fn main() -> Result<()> {
     match Cli::parse().top {
         Top::Devices => devices(),
+        Top::Login { name, code, server, server_key, label } => {
+            server::login_with_code(&name, &code, server.as_deref(), server_key.as_deref(), label.as_deref())
+        }
+        Top::Logout { name } => server::logout(&name),
         Top::Device(args) => {
             let name = args[0].clone();
             // Parse the rest as a device command, with `magicbar <name>` in its help.
@@ -179,6 +212,8 @@ fn run(target: &Target, command: Command) -> Result<()> {
         Command::Server { action: None } => server::status(target),
         Command::Server { action: Some(ServerAction::Set { address, key }) } => server::set(target, &address, key.as_deref()),
         Command::Login { name, label } => server::login(target, &name, label.as_deref()),
+        Command::Logins => server::logins(target),
+        Command::Logout { who } => server::logout_other(target, &who),
         Command::Reboot => simple(target, Request::Reboot, "restarting"),
         Command::Bootsel => simple(target, Request::Bootsel, "restarting into USB boot mode"),
     }

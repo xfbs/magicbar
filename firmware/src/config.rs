@@ -214,7 +214,7 @@ fn from_wire(value: Value) -> CoreValue {
 
 fn to_wire_kind(kind: &CoreKind) -> Kind {
     match *kind {
-        CoreKind::Toggle => Kind::Toggle,
+        CoreKind::Toggle | CoreKind::Action(_) => Kind::Toggle,
         CoreKind::Choice(options) => Kind::Choice(options.iter().filter_map(|o| Label::try_from(*o).ok()).collect()),
         CoreKind::Number { min, max, step, .. } => Kind::Number { min, max, step },
         CoreKind::Time => Kind::Time,

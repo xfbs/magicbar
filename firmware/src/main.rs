@@ -31,7 +31,10 @@ use magicbar_core::apps::{
 use magicbar_core::input::{Button, Buttons};
 use magicbar_core::net::{Credentials, Password, Ssid};
 use magicbar_core::identity::{self, PublicKey};
-use magicbar_core::persist::{DEVICE_KEY, SERVER_KEY, Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY};
+use magicbar_core::menu::SystemAction;
+use magicbar_core::net::ServerState;
+use magicbar_core::Rgb888;
+use magicbar_core::persist::{CODE_KEY, DEVICE_KEY, SERVER_KEY, Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY};
 use magicbar_core::net::ServerConfig;
 use magicbar_core::zone::{TimeZone, ZoneText};
 
@@ -223,6 +226,9 @@ async fn main(spawner: Spawner) {
     trng.fill_bytes(&mut seed).await;
     rng::seed(seed);
 
+    if let Ok(Some(Stored::Code(code))) = store.get(CODE_KEY).await {
+        server::set_code(code);
+    }
     if let Ok(Some(Stored::Server(config))) = store.get(SERVER_KEY).await
         && !config.address.is_empty()
     {
@@ -257,6 +263,35 @@ async fn main(spawner: Spawner) {
         let mut save_time_now = false;
         manager.set_wifi(wifi::status());
         manager.set_server(server::status());
+        // From the server: a new login code (keep it), or a login to ask about.
+        if let Ok(event) = server::EVENTS.try_receive() {
+            match event {
+                server::Event::Code(code) => {
+                    if let Err(e) = store.save(CODE_KEY, Stored::Code(code)).await {
+                        info!("saving the login code failed: {e:?}");
+                    }
+                }
+                server::Event::ConfirmLogin { id, name } => manager.ask_login(id, &name, now_ms),
+            }
+        }
+        // To the server: answers, and actions from the menu.
+        if let Some((id, accepted)) = manager.take_login_answer() {
+            info!("login {}", if accepted { "accepted" } else { "declined" });
+            let _ = server::COMMANDS.try_send(server::Command::LoginAnswer { id, accepted });
+        }
+        if let Some(action) = manager.take_action() {
+            // Both need the server: say so rather than pretend.
+            let (command, done) = match action {
+                SystemAction::LogoutAll => (server::Command::LogoutAll, "EVERYONE LOGGED OUT"),
+                SystemAction::NewCode => (server::Command::NewCode, "NEW LOGIN CODE"),
+            };
+            let connected = server::status().state == ServerState::Connected;
+            if connected && server::COMMANDS.try_send(command).is_ok() {
+                manager.notify(done, Rgb888::new(255, 255, 255));
+            } else {
+                manager.notify("NO SERVER", Rgb888::new(255, 60, 40));
+            }
+        }
         ntp::ENABLED.store(manager.ntp_enabled(), core::sync::atomic::Ordering::Relaxed);
         if let Some(synced) = ntp::SYNCED.try_take()
             && manager.ntp_enabled()

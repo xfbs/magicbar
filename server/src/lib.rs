@@ -5,12 +5,19 @@
 //!   time; the server pings every 30 s and drops a link that's been silent for 75 s
 //! - **CLIs** send [`CliToServer::Forward`]. The server passes it on only if that CLI
 //!   is logged in to that device, the request isn't USB-only, and the device is online
-//! - **Logins** come from devices: `magicbar usb login` hands the CLI's key to the
-//!   device over USB, and the device tells the server ([`FromDevice::AddLogin`]). Kept
-//!   in `logins.json`; unused for 30 days, they expire
+//! - **Logins**, two ways:
+//!   - over USB: `magicbar usb login` hands the CLI's key to the device, and the device
+//!     tells the server ([`FromDevice::AddLogin`])
+//!   - with the device's **login code** (`magicbar login desk 7Q2K-M9XD-4H6P`): the
+//!     server checks it (5 wrong tries per minute per device), then the device asks
+//!     whoever is there (hold C to accept)
+//!
+//!   Kept in `logins.json`; unused for 30 days, they expire
+//! - **Login codes**: 4 characters to find the device, 8 secret. Made by the server
+//!   when a device has none (or asks for a new one); only an Argon2 hash is kept
 //!
 //! Files in the data directory: `server.key` (secret, made on first start),
-//! `logins.json`.
+//! `logins.json`, `codes.json`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
@@ -19,8 +26,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use magicbar_protocol::link::{self, CliToServer, FromDevice, Hello, Refusal, Role, ServerToCli, ToDevice, Welcome};
-use magicbar_protocol::{Request, Response, VERSION, fingerprint};
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::Argon2;
+use magicbar_protocol::link::{
+    self, CODE_ALPHABET, CliToServer, FromDevice, Hello, LoginInfo, LoginResult, Refusal, Role, ServerToCli, ToDevice,
+    Welcome,
+};
+use magicbar_protocol::{Name, Request, Response, VERSION, fingerprint};
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -36,6 +48,10 @@ pub const SILENT_LIMIT: Duration = Duration::from_secs(75);
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Logins unused for this long expire.
 pub const LOGIN_EXPIRY: Duration = Duration::from_secs(30 * 24 * 3600);
+/// How long someone has to answer a login on the device (the device gives up at 120 s).
+pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(125);
+/// Wrong login codes allowed per device per minute.
+pub const CODE_TRIES_PER_MINUTE: usize = 5;
 
 type Key = [u8; 32];
 
@@ -45,14 +61,30 @@ struct Job {
     reply: oneshot::Sender<Response>,
 }
 
+/// A login waiting for someone at the device to accept it.
+struct Confirm {
+    name: Name,
+    reply: oneshot::Sender<bool>,
+}
+
+/// Where to send things for a connected device.
+#[derive(Clone)]
+struct DeviceHandle {
+    jobs: mpsc::Sender<Job>,
+    confirms: mpsc::Sender<Confirm>,
+}
+
 /// The server.
 pub struct Server {
     secret: Key,
     public: Key,
     data: PathBuf,
     /// Connected devices: where to send their requests.
-    devices: Mutex<HashMap<Key, mpsc::Sender<Job>>>,
+    devices: Mutex<HashMap<Key, DeviceHandle>>,
     logins: Mutex<Logins>,
+    codes: Mutex<Codes>,
+    /// Recent wrong login codes, per device.
+    wrong_codes: Mutex<HashMap<Key, Vec<Instant>>>,
 }
 
 impl Server {
@@ -62,7 +94,16 @@ impl Server {
         let secret = load_or_make_key(&data.join("server.key"))?;
         let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(secret)).to_bytes();
         let logins = Logins::load(&data.join("logins.json"))?;
-        Ok(Self { secret, public, data: data.to_path_buf(), devices: Mutex::default(), logins: Mutex::new(logins) })
+        let codes = Codes::load(&data.join("codes.json"))?;
+        Ok(Self {
+            secret,
+            public,
+            data: data.to_path_buf(),
+            devices: Mutex::default(),
+            logins: Mutex::new(logins),
+            codes: Mutex::new(codes),
+            wrong_codes: Mutex::default(),
+        })
     }
 
     /// The public key devices and CLIs need to connect.
@@ -110,7 +151,9 @@ impl Server {
     async fn device(&self, stream: TcpStream, addr: SocketAddr, mut link: link::Transport, device: Key) -> Result<()> {
         let fp = fingerprint(&device);
         let (jobs_tx, mut jobs) = mpsc::channel::<Job>(8);
-        self.devices.lock().unwrap().insert(device, jobs_tx.clone());
+        let (confirms_tx, mut confirms) = mpsc::channel::<Confirm>(4);
+        let handle = DeviceHandle { jobs: jobs_tx.clone(), confirms: confirms_tx };
+        self.devices.lock().unwrap().insert(device, handle);
         log(&format!("device {fp} connected from {addr}"));
 
         // Frames are read on their own task, so waiting for one can be cancelled
@@ -127,6 +170,7 @@ impl Server {
 
         let result: Result<()> = async {
             let mut pending: Option<(u32, oneshot::Sender<Response>, Instant)> = None;
+            let mut asking: HashMap<u32, oneshot::Sender<bool>> = HashMap::new();
             let mut next_id = 1u32;
             let mut last_heard = Instant::now();
             let mut ping = interval(PING_EVERY);
@@ -148,6 +192,31 @@ impl Server {
                                 logins.add(&device, &cli_key, &name, now());
                                 logins.save(&self.data.join("logins.json"))?;
                             }
+                            FromDevice::Ready { has_code } => {
+                                let known = self.codes.lock().unwrap().has(&device);
+                                if !has_code || !known {
+                                    let code = self.new_code(&device)?;
+                                    let n = link::seal(&mut link, &ToDevice::SetCode { code }, &mut buf).map_err(link_err)?;
+                                    write_frame(&mut wr, &buf[..n]).await?;
+                                }
+                            }
+                            FromDevice::NewCode => {
+                                log(&format!("device {fp}: new login code"));
+                                let code = self.new_code(&device)?;
+                                let n = link::seal(&mut link, &ToDevice::SetCode { code }, &mut buf).map_err(link_err)?;
+                                write_frame(&mut wr, &buf[..n]).await?;
+                            }
+                            FromDevice::LogoutAll => {
+                                log(&format!("device {fp}: everyone logged out"));
+                                let mut logins = self.logins.lock().unwrap();
+                                logins.devices.remove(&hex(&device));
+                                logins.save(&self.data.join("logins.json"))?;
+                            }
+                            FromDevice::LoginAnswer { id, accepted } => {
+                                if let Some(reply) = asking.remove(&id) {
+                                    let _ = reply.send(accepted);
+                                }
+                            }
                         }
                     }
                     job = jobs.recv(), if pending.is_none() => {
@@ -158,7 +227,16 @@ impl Server {
                         write_frame(&mut wr, &buf[..n]).await?;
                         pending = Some((id, job.reply, Instant::now()));
                     }
+                    confirm = confirms.recv() => {
+                        let Some(confirm) = confirm else { bail!("shutting down") };
+                        let id = next_id;
+                        next_id = next_id.wrapping_add(1);
+                        let n = link::seal(&mut link, &ToDevice::ConfirmLogin { id, name: confirm.name }, &mut buf).map_err(link_err)?;
+                        write_frame(&mut wr, &buf[..n]).await?;
+                        asking.insert(id, confirm.reply);
+                    }
                     _ = ping.tick() => {
+                        asking.retain(|_, reply| !reply.is_closed()); // given up on by the CLI
                         if last_heard.elapsed() > SILENT_LIMIT {
                             bail!("silent for {} s", last_heard.elapsed().as_secs());
                         }
@@ -177,7 +255,7 @@ impl Server {
         reader.abort();
         // Forget it, unless a newer connection from the same device replaced this one.
         let mut devices = self.devices.lock().unwrap();
-        if devices.get(&device).is_some_and(|tx| tx.same_channel(&jobs_tx)) {
+        if devices.get(&device).is_some_and(|h| h.jobs.same_channel(&jobs_tx)) {
             devices.remove(&device);
         }
         log(&format!("device {fp} gone: {}", result.as_ref().err().map_or("closed".to_string(), |e| format!("{e:#}"))));
@@ -195,6 +273,30 @@ impl Server {
                     Ok(response) => ServerToCli::Response { id, response },
                     Err(why) => ServerToCli::Refused { id, why },
                 },
+                CliToServer::Login { id, code, name } => {
+                    ServerToCli::LoginResult { id, result: self.login(&cli, addr, &code, name).await }
+                }
+                CliToServer::ListLogins { id, device, index } => {
+                    let mut logins = self.logins.lock().unwrap();
+                    if !logins.allowed(&device, &cli, now()) {
+                        ServerToCli::Refused { id, why: Refusal::NotLoggedIn }
+                    } else {
+                        let entry = logins.devices.get(&hex(&device)).and_then(|l| l.get(usize::from(index))).map(Login::info);
+                        ServerToCli::LoginEntry { id, entry }
+                    }
+                }
+                CliToServer::Revoke { id, device, cli_key } => {
+                    let mut logins = self.logins.lock().unwrap();
+                    if !logins.allowed(&device, &cli, now()) {
+                        ServerToCli::Refused { id, why: Refusal::NotLoggedIn }
+                    } else {
+                        if let Some(list) = logins.devices.get_mut(&hex(&device)) {
+                            list.retain(|l| l.cli_key != hex(&cli_key));
+                        }
+                        logins.save(&self.data.join("logins.json")).map_err(|e| anyhow!("{e:#}"))?;
+                        ServerToCli::Done { id }
+                    }
+                }
             };
             let n = link::seal(&mut link, &answer, &mut buf).map_err(link_err)?;
             write_frame(&mut stream, &buf[..n]).await?;
@@ -209,7 +311,7 @@ impl Server {
         if request.usb_only() {
             return Err(Refusal::UsbOnly);
         }
-        let jobs = self.devices.lock().unwrap().get(device).cloned().ok_or(Refusal::Offline)?;
+        let jobs = self.devices.lock().unwrap().get(device).map(|h| h.jobs.clone()).ok_or(Refusal::Offline)?;
         let (reply, answer) = oneshot::channel();
         jobs.send(Job { request, reply }).await.map_err(|_| Refusal::Offline)?;
         let response = match timeout(ANSWER_TIMEOUT, answer).await {
@@ -221,6 +323,127 @@ impl Server {
         logins.used(device, cli, now(), &addr.ip().to_string());
         let _ = logins.save(&self.data.join("logins.json"));
         Ok(response)
+    }
+}
+
+impl Server {
+    /// Make a new login code for `device`, keep its hash, and return it formatted.
+    fn new_code(&self, device: &Key) -> Result<link::Code> {
+        let mut codes = self.codes.lock().unwrap();
+        let chars = loop {
+            let chars = random_code()?;
+            if !codes.by_device.values().any(|c| c.id == chars[..4]) {
+                break chars; // the first 4 must find exactly one device
+            }
+        };
+        let salt = SaltString::generate(&mut OsRng);
+        let hash = Argon2::default()
+            .hash_password(chars.as_bytes(), &salt)
+            .map_err(|e| anyhow!("hashing: {e}"))?
+            .to_string();
+        codes.by_device.insert(hex(device), CodeRecord { id: chars[..4].to_string(), hash });
+        codes.save(&self.data.join("codes.json"))?;
+        Ok(link::format_code(&chars))
+    }
+
+    /// A login with a code: check it, ask on the device, remember the login if yes.
+    async fn login(&self, cli: &Key, addr: SocketAddr, typed: &str, name: Name) -> LoginResult {
+        let Some(code) = link::normalize_code(typed) else { return LoginResult::WrongCode };
+        let found = self.codes.lock().unwrap().find(&code[..4]);
+        let Some((device, hash)) = found else { return LoginResult::WrongCode };
+
+        // Too many wrong codes for this device lately: don't even check.
+        {
+            let mut wrong = self.wrong_codes.lock().unwrap();
+            let recent = wrong.entry(device).or_default();
+            recent.retain(|t| t.elapsed() < Duration::from_secs(60));
+            if recent.len() >= CODE_TRIES_PER_MINUTE {
+                return LoginResult::TooManyTries;
+            }
+        }
+        let right = PasswordHash::new(&hash).is_ok_and(|h| Argon2::default().verify_password(code.as_bytes(), &h).is_ok());
+        if !right {
+            self.wrong_codes.lock().unwrap().entry(device).or_default().push(Instant::now());
+            log(&format!("{addr}: wrong login code for device {}", fingerprint(&device)));
+            return LoginResult::WrongCode;
+        }
+
+        let Some(confirms) = self.devices.lock().unwrap().get(&device).map(|h| h.confirms.clone()) else {
+            return LoginResult::Offline;
+        };
+        let (reply, answer) = oneshot::channel();
+        log(&format!("{addr}: right code for device {}; asking on the device", fingerprint(&device)));
+        if confirms.send(Confirm { name: name.clone(), reply }).await.is_err() {
+            return LoginResult::Offline;
+        }
+        match timeout(CONFIRM_TIMEOUT, answer).await {
+            Ok(Ok(true)) => {
+                let mut logins = self.logins.lock().unwrap();
+                logins.add(&device, cli, &name, now());
+                logins.used(&device, cli, now(), &addr.ip().to_string());
+                let _ = logins.save(&self.data.join("logins.json"));
+                log(&format!("device {}: login for CLI {} ({name}) accepted", fingerprint(&device), fingerprint(cli)));
+                LoginResult::Accepted { device }
+            }
+            Ok(Ok(false)) => LoginResult::Declined,
+            Ok(Err(_)) => LoginResult::Offline,
+            Err(_) => LoginResult::NoAnswer,
+        }
+    }
+}
+
+/// 12 random code characters.
+fn random_code() -> Result<String> {
+    let mut bytes = [0u8; link::CODE_LEN];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow!("no randomness: {e}"))?;
+    // 32 characters: 5 bits each, so every character is equally likely.
+    Ok(bytes.iter().map(|b| char::from(CODE_ALPHABET[usize::from(b & 31)])).collect())
+}
+
+/// A device's login code, as kept: how to find it, and its hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeRecord {
+    /// The first 4 characters (not secret).
+    pub id: String,
+    /// Argon2 hash of all 12 characters.
+    pub hash: String,
+}
+
+/// Login codes by device (public key, hex).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Codes {
+    /// Device key → its code.
+    pub by_device: BTreeMap<String, CodeRecord>,
+}
+
+impl Codes {
+    fn load(path: &Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).with_context(|| format!("reading {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    fn save(&self, path: &Path) -> Result<()> {
+        let tmp = path.with_extension("json.new");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    fn has(&self, device: &Key) -> bool {
+        self.by_device.contains_key(&hex(device))
+    }
+
+    /// The device whose code starts with `id`, and the code's hash.
+    fn find(&self, id: &str) -> Option<(Key, String)> {
+        let (device, record) = self.by_device.iter().find(|(_, r)| r.id == id)?;
+        let mut key = [0u8; 32];
+        for (i, byte) in key.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(device.get(2 * i..2 * i + 2)?, 16).ok()?;
+        }
+        Some((key, record.hash.clone()))
     }
 }
 
@@ -244,6 +467,22 @@ pub struct Login {
 pub struct Logins {
     /// Device key → its logins.
     pub devices: BTreeMap<String, Vec<Login>>,
+}
+
+impl Login {
+    fn info(&self) -> LoginInfo {
+        let mut cli_key = [0u8; 32];
+        for (i, byte) in cli_key.iter_mut().enumerate() {
+            *byte = self.cli_key.get(2 * i..2 * i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0);
+        }
+        LoginInfo {
+            cli_key,
+            name: Name::try_from(self.name.chars().take(16).collect::<String>().as_str()).unwrap_or_default(),
+            added: self.added,
+            last_used: self.last_used,
+            last_ip: heapless::String::try_from(self.last_ip.as_deref().unwrap_or("")).unwrap_or_default(),
+        }
+    }
 }
 
 impl Logins {

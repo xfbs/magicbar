@@ -1,9 +1,13 @@
-//! `magicbar <device> server …` and `magicbar usb login NAME`.
+//! `magicbar <device> server …`, logging in (`magicbar usb login NAME`, `magicbar login
+//! NAME CODE`), and who's logged in (`magicbar NAME logins`, `… logout`).
 
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use magicbar_protocol::link::LoginResult;
 use magicbar_protocol::{Address, Error, LinkState, Name, Request, Response, ServerInfo, fingerprint};
+
+use crate::remote::Remote;
 
 use crate::config::{self, Known};
 use crate::device::Target;
@@ -88,8 +92,7 @@ pub fn login(target: &Target, name: &str, label: Option<&str>) -> Result<()> {
         bail!("the board isn't connected to its server ({})", describe(&server));
     }
 
-    let label = label.map(str::to_string).unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
-    let label = Name::try_from(label.chars().take(16).collect::<String>().as_str()).unwrap_or_default();
+    let label = label_or_hostname(label);
     match device.request(&Request::AddLogin { cli_key, name: label.clone() })? {
         Response::Done => {}
         Response::Error(Error::NotConnected) => bail!("the board lost its server connection; try again"),
@@ -117,4 +120,117 @@ pub fn login(target: &Target, name: &str, label: Option<&str>) -> Result<()> {
             Err(_) => std::thread::sleep(Duration::from_millis(300)),
         }
     }
+}
+
+/// What the device calls this CLI: `label`, or this computer's name (at most 16
+/// characters).
+fn label_or_hostname(label: Option<&str>) -> Name {
+    let label = label.map(str::to_string).unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
+    Name::try_from(label.chars().take(16).collect::<String>().as_str()).unwrap_or_default()
+}
+
+/// `magicbar login NAME CODE`: log in with the code shown in the device's Network
+/// app; someone at the device accepts (hold C).
+pub fn login_with_code(name: &str, code: &str, server: Option<&str>, server_key: Option<&str>, label: Option<&str>) -> Result<()> {
+    config::check_name(name)?;
+    if magicbar_protocol::link::normalize_code(code).is_none() {
+        bail!("{code:?} isn't a login code: it looks like 7Q2K-M9XD-4H6P (Network app, after the server status)");
+    }
+    let dir = config::dir();
+    let devices = config::Devices::load(&dir)?;
+    let (server, server_key) = match (server, server_key) {
+        (Some(s), Some(k)) => (s.to_string(), config::unhex(k)?),
+        (Some(_), None) | (None, Some(_)) => bail!("give both --server and --server-key"),
+        (None, None) => {
+            // The server we already use, if there's just one.
+            let mut known: Vec<(&str, &str)> =
+                devices.devices.values().map(|d| (d.server.as_str(), d.server_key.as_str())).collect();
+            known.sort();
+            known.dedup();
+            match known.as_slice() {
+                [(s, k)] => (s.to_string(), config::unhex(k)?),
+                [] => bail!("which server? --server HOST:PORT --server-key KEY (printed when magicbar-server starts)"),
+                _ => bail!("several servers known: say which with --server HOST:PORT --server-key KEY"),
+            }
+        }
+    };
+
+    let (secret, _) = config::cli_key(&dir)?;
+    let label = label_or_hostname(label);
+    let mut remote = Remote::connect(&server, &server_key, &secret, [0; 32], name)?;
+    println!("asking {name}: hold C on the device to accept (D declines)…");
+    let device = match remote.login(code, &label)? {
+        LoginResult::Accepted { device } => device,
+        LoginResult::WrongCode => bail!("no device on {server} has that code"),
+        LoginResult::TooManyTries => bail!("too many wrong codes for that device: wait a minute"),
+        LoginResult::Offline => bail!("that device isn't connected to the server right now"),
+        LoginResult::Declined => bail!("declined on the device"),
+        LoginResult::NoAnswer => bail!("nobody answered on the device in time"),
+    };
+
+    let mut devices = devices;
+    devices.insert(name, Known { key: config::hex(&device), server: server.clone(), server_key: config::hex(&server_key) })?;
+    devices.save(&dir)?;
+    println!("logged in: `magicbar {name} …` now goes through {server} (as {label})");
+    Ok(())
+}
+
+/// `magicbar NAME logins`.
+pub fn logins(target: &Target) -> Result<()> {
+    let mut remote = target.open_remote()?;
+    let (_, me) = config::cli_key(&config::dir())?;
+    let list = remote.logins()?;
+    if list.is_empty() {
+        println!("nobody is logged in");
+    }
+    let now = chrono::Utc::now().timestamp();
+    for login in list {
+        let ago = |t: u64| crate::parse::duration(Duration::from_secs(now.saturating_sub(t as i64).max(0) as u64));
+        let used = login.last_used.map(|t| format!("used {} ago", ago(t))).unwrap_or_else(|| "never used".into());
+        let from = if login.last_ip.is_empty() { String::new() } else { format!(" from {}", login.last_ip) };
+        let you = if login.cli_key == me { "  (this CLI)" } else { "" };
+        println!(
+            "{:<16} key {}  added {} ago, {used}{from}{you}",
+            login.name,
+            fingerprint(&login.cli_key),
+            ago(login.added)
+        );
+    }
+    Ok(())
+}
+
+/// `magicbar NAME logout WHO`: end someone's login (by name or key fingerprint).
+pub fn logout_other(target: &Target, who: &str) -> Result<()> {
+    let mut remote = target.open_remote()?;
+    let list = remote.logins()?;
+    let matching: Vec<_> = list
+        .iter()
+        .filter(|l| l.name.eq_ignore_ascii_case(who) || fingerprint(&l.cli_key).as_str() == who)
+        .collect();
+    match matching.as_slice() {
+        [one] => {
+            remote.revoke(one.cli_key)?;
+            println!("logged out {} ({})", one.name, fingerprint(&one.cli_key));
+            Ok(())
+        }
+        [] => bail!("nobody called {who:?} is logged in (see `logins`)"),
+        _ => bail!("several logins are called {who:?}: use the key instead (see `logins`)"),
+    }
+}
+
+/// `magicbar logout NAME`: end this CLI's login and forget the device.
+pub fn logout(name: &str) -> Result<()> {
+    let dir = config::dir();
+    let mut devices = config::Devices::load(&dir)?;
+    if !devices.devices.contains_key(name) {
+        bail!("no device called {name:?} (see `magicbar devices`)");
+    }
+    let (_, me) = config::cli_key(&dir)?;
+    match Target::Named(name.to_string()).open_remote().and_then(|mut r| r.revoke(me)) {
+        Ok(()) => println!("logged out of {name}"),
+        Err(e) => eprintln!("couldn't tell the server ({e:#}); forgetting {name} anyway"),
+    }
+    devices.devices.remove(name);
+    devices.save(&dir).context("saving devices.toml")?;
+    Ok(())
 }

@@ -26,6 +26,9 @@ pub struct Setting {
 pub enum Kind {
     /// On or off. C flips it straight away.
     Toggle,
+    /// Something to do, not a value: C does it (`set` gets `Value::Toggle(true)`).
+    /// Shows this text where a value would be, e.g. `ALL` in `LOGOUT ALL`.
+    Action(&'static str),
     /// One of a few named options.
     Choice(&'static [&'static str]),
     /// A whole number in `min..=max`, changing by `step`, shown with `format`.
@@ -83,7 +86,7 @@ impl Value {
     /// putting back a saved value.
     pub fn fits(&self, kind: &Kind) -> bool {
         match (self, kind) {
-            (Value::Toggle(_), Kind::Toggle) => true,
+            (Value::Toggle(_), Kind::Toggle | Kind::Action(_)) => true,
             (Value::Choice(i), Kind::Choice(options)) => *i < options.len(),
             (Value::Number(n), Kind::Number { min, max, .. }) => (*min..=*max).contains(n),
             (Value::Time { hour, minute }, Kind::Time) => *hour < 24 && *minute < 60,
@@ -135,6 +138,9 @@ impl Value {
     pub fn show(&self, kind: &Kind) -> Text {
         let mut out = Text::new();
         match (self, kind) {
+            (_, Kind::Action(text)) => {
+                let _ = out.push_str(text);
+            }
             (Value::Toggle(on), _) => {
                 let _ = out.push_str(if *on { "ON" } else { "OFF" });
             }
@@ -195,6 +201,7 @@ pub trait Settings {
 pub fn widest_value(kind: &Kind) -> usize {
     match kind {
         Kind::Toggle => 3,
+        Kind::Action(text) => text.len(),
         Kind::Choice(options) => options.iter().map(|o| o.len()).max().unwrap_or(0),
         Kind::Number { min, max, step, format } => {
             let mut widest = 0;

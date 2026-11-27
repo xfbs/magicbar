@@ -1667,7 +1667,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "ALARM ON",
+                "ALARM ACTIVE",
                 "ALARM TIME",
                 "ALARM DAYS",
                 "ALARM SNOOZE",

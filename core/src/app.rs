@@ -192,7 +192,7 @@ struct Switch {
 
 /// How far a swipe has got at `elapsed` ms, `0..=WIDTH` pixels, easing out (fast
 /// start, gentle stop).
-fn swipe_offset(elapsed: u64) -> i32 {
+pub(crate) fn swipe_offset(elapsed: u64) -> i32 {
     let t = elapsed.min(SLIDE_MS) * 1000 / SLIDE_MS; // 0..=1000
     let rest = 1000 - t;
     let eased = 1000 - rest * rest * rest / 1_000_000; // ease-out cubic

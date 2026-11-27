@@ -129,21 +129,13 @@ pub fn check_name(name: &str) -> Result<()> {
 
 /// Bytes as lower-case hex.
 pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    magicbar_protocol::Hex(bytes).to_string()
 }
 
 /// A 32-byte key from 64 hex digits.
 pub fn unhex(text: &str) -> Result<[u8; 32]> {
-    let text = text.trim();
-    if text.len() != 64 || !text.is_ascii() {
-        bail!("expected a key: 64 hex digits");
-    }
-    let mut key = [0u8; 32];
-    for (i, byte) in key.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16)
-            .map_err(|_| anyhow::anyhow!("expected hex digits"))?;
-    }
-    Ok(key)
+    magicbar_protocol::key_from_hex(text)
+        .ok_or_else(|| anyhow::anyhow!("expected a key: 64 hex digits"))
 }
 
 #[cfg(test)]

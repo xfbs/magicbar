@@ -173,133 +173,71 @@ fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use magicbar_protocol::link::{FromDevice, ToDevice};
+    use magicbar_protocol::link::FromDevice;
     use magicbar_protocol::{Name, Request, Response};
-    use magicbar_server::{Server, read_frame, write_frame};
+    use magicbar_server::testing::{Client, FakeDevice, TestServer, fake_device, public};
 
     use super::*;
 
-    fn public(secret: &[u8; 32]) -> [u8; 32] {
-        x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(*secret)).to_bytes()
+    /// A server with a device on it (that has vouched for `cli`, if given), on its own
+    /// runtime; the CLI side below is blocking, as on the command line. Returns the
+    /// server, its runtime (keep it alive) and the device's login code.
+    fn setup(
+        device_secret: [u8; 32],
+        cli: Option<[u8; 32]>,
+    ) -> (TestServer, tokio::runtime::Runtime, String) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (server, code) = runtime.block_on(async {
+            let s = TestServer::start().await;
+            let mut d = Client::connect(s.addr, &device_secret, &s.key, Role::Device).await;
+            if let Some(cli_key) = cli {
+                d.send(&FromDevice::AddLogin { cli_key, name: Name::try_from("test").unwrap() })
+                    .await;
+            }
+            let mut seen = fake_device(d, FakeDevice { ready: Some(false), ..Default::default() });
+            let code = seen.codes.recv().await.unwrap();
+            s.wait_online(&public(&device_secret), true).await;
+            (s, code)
+        });
+        (server, runtime, code)
     }
 
-    /// A device on the server that vouches for `cli` and answers `Info` requests with
-    /// a fixed `Done` (enough to see the round trip).
-    async fn device(
-        addr: std::net::SocketAddr,
-        secret: [u8; 32],
-        server_key: [u8; 32],
-        cli: [u8; 32],
-    ) {
-        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let mut hs = link::initiator::<OsRng>(&secret, &server_key).unwrap();
-        let mut buf = [0u8; link::MAX_FRAME];
-        let n = link::write_handshake(
-            &mut hs,
-            &Hello { protocol: VERSION, role: Role::Device },
-            &mut buf,
-        )
-        .unwrap();
-        write_frame(&mut stream, &buf[..n]).await.unwrap();
-        let reply = read_frame(&mut stream).await.unwrap();
-        let _: Welcome = link::read_handshake(&mut hs, &reply).unwrap();
-        let (mut link, _) = link::finish(hs).unwrap();
-        let n = link::seal(
-            &mut link,
-            &FromDevice::AddLogin { cli_key: cli, name: Name::try_from("test").unwrap() },
-            &mut buf,
-        )
-        .unwrap();
-        write_frame(&mut stream, &buf[..n]).await.unwrap();
-        loop {
-            let Ok(frame) = read_frame(&mut stream).await else { return };
-            let reply = match link::open::<ToDevice>(&mut link, &frame).unwrap() {
-                ToDevice::Request { id, .. } => {
-                    FromDevice::Response { id, response: Response::Done }
-                }
-                ToDevice::Ping => FromDevice::Pong,
-                _ => continue,
-            };
-            let n = link::seal(&mut link, &reply, &mut buf).unwrap();
-            write_frame(&mut stream, &buf[..n]).await.unwrap();
-        }
-    }
+    #[test]
+    fn requests_go_through_the_server() {
+        let (device_secret, cli_secret) = ([5u8; 32], [6u8; 32]);
+        let device_key = public(&device_secret);
+        let (s, _runtime, _) = setup(device_secret, Some(public(&cli_secret)));
+        let addr = s.addr.to_string();
 
-    /// A device that asks for a login code, hands it over, and accepts every login.
-    async fn accepting_device(
-        addr: std::net::SocketAddr,
-        secret: [u8; 32],
-        server_key: [u8; 32],
-        code: tokio::sync::oneshot::Sender<String>,
-    ) {
-        let mut code = Some(code);
-        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let mut hs = link::initiator::<OsRng>(&secret, &server_key).unwrap();
-        let mut buf = [0u8; link::MAX_FRAME];
-        let n = link::write_handshake(
-            &mut hs,
-            &Hello { protocol: VERSION, role: Role::Device },
-            &mut buf,
-        )
-        .unwrap();
-        write_frame(&mut stream, &buf[..n]).await.unwrap();
-        let reply = read_frame(&mut stream).await.unwrap();
-        let _: Welcome = link::read_handshake(&mut hs, &reply).unwrap();
-        let (mut link, _) = link::finish(hs).unwrap();
-        let n = link::seal(&mut link, &FromDevice::Ready { has_code: false }, &mut buf).unwrap();
-        write_frame(&mut stream, &buf[..n]).await.unwrap();
-        loop {
-            let Ok(frame) = read_frame(&mut stream).await else { return };
-            let reply = match link::open::<ToDevice>(&mut link, &frame).unwrap() {
-                ToDevice::SetCode { code: c } => {
-                    if let Some(tx) = code.take() {
-                        let _ = tx.send(c.to_string());
-                    }
-                    continue;
-                }
-                ToDevice::ConfirmLogin { id, .. } => FromDevice::LoginAnswer { id, accepted: true },
-                ToDevice::Request { id, .. } => {
-                    FromDevice::Response { id, response: Response::Done }
-                }
-                ToDevice::Ping => FromDevice::Pong,
-            };
-            let n = link::seal(&mut link, &reply, &mut buf).unwrap();
-            write_frame(&mut stream, &buf[..n]).await.unwrap();
-        }
+        let mut remote = Remote::connect(&addr, &s.key, &cli_secret, device_key, "desk").unwrap();
+        assert_eq!(remote.request(&Request::Info).unwrap(), Response::Done);
+
+        // A CLI the device never vouched for gets a helpful refusal.
+        let mut stranger = Remote::connect(&addr, &s.key, &[7u8; 32], device_key, "desk").unwrap();
+        let err = stranger.request(&Request::Info).unwrap_err().to_string();
+        assert!(err.contains("magicbar usb login desk"), "{err}");
+
+        // The wrong server key is caught at once.
+        let wrong = Remote::connect(&addr, &public(&[9u8; 32]), &cli_secret, device_key, "desk");
+        assert!(wrong.is_err());
     }
 
     #[test]
     fn login_with_a_code_then_list_and_revoke() {
-        let dir = tempfile::tempdir().unwrap();
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let server = Arc::new(Server::open(dir.path()).unwrap());
-        let server_key = server.public_key();
         let (device_secret, cli_secret) = ([15u8; 32], [16u8; 32]);
         let device_key = public(&device_secret);
-
-        let (addr, code) = runtime.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            tokio::spawn(server.clone().serve(listener));
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            tokio::spawn(accepting_device(addr, device_secret, server_key, tx));
-            (addr, rx.await.unwrap())
-        });
+        let (s, _runtime, code) = setup(device_secret, None);
+        let addr = s.addr.to_string();
 
         // Not knowing the device yet: address nobody.
-        let mut remote =
-            Remote::connect(&addr.to_string(), &server_key, &cli_secret, [0; 32], "desk").unwrap();
+        let mut remote = Remote::connect(&addr, &s.key, &cli_secret, [0; 32], "desk").unwrap();
         let label = Name::try_from("laptop").unwrap();
         assert_eq!(
             remote.login(&code, &label).unwrap(),
             LoginResult::Accepted { device: device_key }
         );
 
-        let mut remote =
-            Remote::connect(&addr.to_string(), &server_key, &cli_secret, device_key, "desk")
-                .unwrap();
+        let mut remote = Remote::connect(&addr, &s.key, &cli_secret, device_key, "desk").unwrap();
         assert_eq!(remote.request(&Request::Info).unwrap(), Response::Done);
         let logins = remote.logins().unwrap();
         assert_eq!(logins.len(), 1);
@@ -307,53 +245,5 @@ mod tests {
         remote.revoke(public(&cli_secret)).unwrap();
         let err = remote.request(&Request::Info).unwrap_err().to_string();
         assert!(err.contains("magicbar login desk CODE"), "{err}");
-    }
-
-    #[test]
-    fn requests_go_through_the_server() {
-        let dir = tempfile::tempdir().unwrap();
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let server = Arc::new(Server::open(dir.path()).unwrap());
-        let server_key = server.public_key();
-        let (device_secret, cli_secret) = ([5u8; 32], [6u8; 32]);
-        let (device_key, cli_key) = (public(&device_secret), public(&cli_secret));
-
-        let addr = runtime.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            tokio::spawn(server.clone().serve(listener));
-            tokio::spawn(device(addr, device_secret, server_key, cli_key));
-            for _ in 0..100 {
-                if server.is_online(&device_key) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            addr
-        });
-
-        // The CLI's own code, blocking, as on the command line.
-        let mut remote =
-            Remote::connect(&addr.to_string(), &server_key, &cli_secret, device_key, "desk")
-                .unwrap();
-        assert_eq!(remote.request(&Request::Info).unwrap(), Response::Done);
-
-        // A CLI the device never vouched for gets a helpful refusal.
-        let mut stranger =
-            Remote::connect(&addr.to_string(), &server_key, &[7u8; 32], device_key, "desk")
-                .unwrap();
-        let err = stranger.request(&Request::Info).unwrap_err().to_string();
-        assert!(err.contains("magicbar usb login desk"), "{err}");
-
-        // The wrong server key is caught at once.
-        let wrong = Remote::connect(
-            &addr.to_string(),
-            &public(&[9u8; 32]),
-            &cli_secret,
-            device_key,
-            "desk",
-        );
-        assert!(wrong.is_err());
     }
 }

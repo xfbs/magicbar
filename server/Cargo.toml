@@ -18,8 +18,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
+tempfile = { version = "3", optional = true }
+
+[features]
+# Helpers for tests: a server on a random port, link clients, a fake device.
+testing = ["dep:tempfile"]
 
 [dev-dependencies]
-heapless = "0.9"
-serde = "1"
+magicbar-server = { path = ".", features = ["testing"] }
 tempfile = "3"

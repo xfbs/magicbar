@@ -201,6 +201,28 @@ pub fn fingerprint(key: &[u8; 32]) -> heapless::String<9> {
     out
 }
 
+/// Bytes as lower-case hex, for `format!` and friends: `Hex(&key).to_string()`.
+pub struct Hex<'a>(pub &'a [u8]);
+
+impl core::fmt::Display for Hex<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
+    }
+}
+
+/// A 32-byte key from 64 hex digits (either case; spaces around are ignored).
+pub fn key_from_hex(text: &str) -> Option<[u8; 32]> {
+    let text = text.trim();
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    for (i, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(key)
+}
+
 /// The server connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
@@ -376,6 +398,17 @@ pub fn decode<'de, T: Deserialize<'de>>(frame: &'de mut [u8]) -> Result<T, postc
 mod tests {
     extern crate std;
     use super::*;
+
+    #[test]
+    fn hex_keys_round_trip() {
+        let key: [u8; 32] = core::array::from_fn(|i| (i * 7) as u8);
+        let text = std::format!("{}", Hex(&key));
+        assert_eq!(text.len(), 64);
+        assert_eq!(key_from_hex(&text), Some(key));
+        assert_eq!(key_from_hex(&std::format!(" {} ", text.to_uppercase())), Some(key));
+        assert_eq!(key_from_hex(&text[..62]), None, "too short");
+        assert_eq!(key_from_hex(&text.replace('0', "g")), None, "not hex");
+    }
 
     fn round_trip<T: Serialize + for<'de> Deserialize<'de> + PartialEq + core::fmt::Debug>(
         message: T,

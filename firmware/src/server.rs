@@ -299,7 +299,12 @@ async fn send<T: serde::Serialize>(
 async fn send_frame(socket: &mut TcpSocket<'_>, bytes: &[u8]) -> Result<(), Reason> {
     socket.write_all(&link::frame_header(bytes.len())).await.map_err(|_| reason("send failed"))?;
     socket.write_all(bytes).await.map_err(|_| reason("send failed"))?;
-    Ok(())
+    // Until the server has it: an answer that sits in the buffer is lost if the board
+    // leaves the network next (e.g. to try another one).
+    with_timeout(CONNECT_TIMEOUT, socket.flush())
+        .await
+        .map_err(|_| reason("send timed out"))?
+        .map_err(|_| reason("send failed"))
 }
 
 /// Bytes from the server, cut into frames. Reading is safe to interrupt: what arrived

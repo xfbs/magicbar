@@ -84,12 +84,16 @@ fn connect(target: &Target, device: &mut Device, ssid: &str, password: &str) -> 
         password: Password::try_from(password)
             .map_err(|_| anyhow::anyhow!("passwords are at most 63 characters"))?,
     };
-    match device.request(&request)? {
-        Response::Done => {}
-        Response::Error(Error::InvalidCredentials) => {
+    match device.request(&request) {
+        Ok(Response::Done) => {}
+        Ok(Response::Error(Error::InvalidCredentials)) => {
             bail!("passwords are 8 to 63 characters (or empty for an open network)")
         }
-        other => bail!("unexpected answer: {other:?}"),
+        Ok(other) => bail!("unexpected answer: {other:?}"),
+        // Through the server, the answer can get lost as the board leaves its network:
+        // what it reports afterwards says whether it took the change.
+        Err(e) if !device.is_usb() => println!("  (no answer: {e:#}; following anyway)"),
+        Err(e) => return Err(e),
     }
     println!("joining {ssid}…");
 

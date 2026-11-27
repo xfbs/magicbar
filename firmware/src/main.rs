@@ -135,6 +135,9 @@ fn set_clock_from_build_time<const N: usize>(manager: &mut Manager<'_, N>) {
     info!("clock set to build time, zone {:?}", clock.zone().text());
 }
 
+/// How long after answering a Wi-Fi change the board switches networks.
+const WIFI_SWITCH_DELAY_MS: u64 = 1000;
+
 /// Save the Wi-Fi network to flash (an empty name: none).
 async fn save_wifi<F>(store: &mut Store<F>, creds: &Credentials)
 where
@@ -257,6 +260,9 @@ async fn main(spawner: Spawner) {
     // The saved network, and a new one on trial (kept only once it works).
     let mut saved_wifi: Option<Credentials> = None;
     let mut wifi_trial: Option<WifiTrial> = None;
+    // A change of network waiting to happen, and when: a moment after the answer, so
+    // an answer going out through the server isn't cut off by leaving the network.
+    let mut wifi_switch: Option<(wifi::Command, u64)> = None;
     match store.get(WIFI_KEY).await {
         Ok(Some(Stored::Wifi(creds))) if !creds.ssid.is_empty() => {
             info!("wifi network: {:?}", creds.ssid.as_str());
@@ -413,8 +419,9 @@ async fn main(spawner: Spawner) {
                             );
                             let server_up = server::status().state == ServerState::Connected;
                             wifi::set_change(WifiChange::Trying(creds.ssid.clone()));
+                            let starts = now_ms + WIFI_SWITCH_DELAY_MS;
                             wifi_trial =
-                                Some(WifiTrial::new(creds.clone(), old, now_ms, server_up));
+                                Some(WifiTrial::new(creds.clone(), old, starts, server_up));
                         }
                         // The first network (nothing to go back to), or the same again.
                         _ => {
@@ -423,7 +430,8 @@ async fn main(spawner: Spawner) {
                             wifi::set_change(WifiChange::None);
                         }
                     }
-                    wifi::COMMANDS.send(wifi::Command::Connect(creds)).await;
+                    wifi_switch =
+                        Some((wifi::Command::Connect(creds), now_ms + WIFI_SWITCH_DELAY_MS));
                 }
                 After::Wifi(None) => {
                     wifi_trial = None;
@@ -434,12 +442,18 @@ async fn main(spawner: Spawner) {
                         &Credentials { ssid: Ssid::new(), password: Password::new() },
                     )
                     .await;
-                    wifi::COMMANDS.send(wifi::Command::Forget).await;
+                    wifi_switch = Some((wifi::Command::Forget, now_ms + WIFI_SWITCH_DELAY_MS));
                 }
                 After::SaveTime => save_time_now = true,
                 After::Reboot => restart = Some((After::Reboot, now_ms + 200)),
                 After::Bootsel => restart = Some((After::Bootsel, now_ms + 200)),
             }
+        }
+        if let Some((_, at)) = &wifi_switch
+            && now_ms >= *at
+            && let Some((command, _)) = wifi_switch.take()
+        {
+            wifi::COMMANDS.send(command).await;
         }
         if let Some((kind, at)) = &restart
             && now_ms >= *at

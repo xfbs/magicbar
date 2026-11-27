@@ -80,12 +80,17 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
   vendor-specific interface unless the firmware asks for WinUSB (Microsoft OS 2.0
   descriptors), or the user runs Zadig. The same descriptors are needed for
   WebUSB on Windows
-- [ ] **The CLI flashes the board:** release builds carry the matching firmware,
-  so the two never drift apart. `magicbar usb flash` restarts the board into its
-  boot mode and writes it over the boot ROM's own USB protocol (PICOBOOT), no
-  picotool. `--file` for development builds
-  - PICOBOOT as a small crate that doesn't care how bytes reach the board: the
-    CLI uses it over `nusb`, the web interface over WebUSB
+- [x] **The CLI flashes the board:** `magicbar usb flash` writes the firmware
+  built into the CLI (`build.rs` embeds `firmware/`'s release build; `just cli`),
+  so the two never drift apart: restart into boot mode through the reset
+  interface, then erase, write, check and restart over PICOBOOT, no picotool. No
+  `flash FILE`: picotool does that. `magicbar usb factory-reset` erases the
+  settings area, the board's key included
+  - PICOBOOT via the [`picoboot`](https://crates.io/crates/picoboot) crate
+    (RP2350 support, MIT/Apache, transport kept separate): the CLI uses
+    `picoboot-nusb`; the web interface gets a small WebUSB transport of our own.
+    It's async (the CLI drives it with a tiny executor), and its transport must be
+    `Send`, which WebUSB futures aren't: wrap them (one thread in the browser)
 - [ ] **Server on magicbar.xfbs.net** (1 GB, 1 core, IPv4): systemd (unit in
   [`docs/server.md`](docs/server.md)), a test from another network
 - [ ] **Auto-deploy:** CI builds the server and deploys it to magicbar.xfbs.net
@@ -258,5 +263,5 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
 - Settings stay at 0x1F0000 (end of the first 2 MB); the rest of the 4 MB flash
   is for updates
 - Flashing: the CLI (embedded firmware) and later the web interface over WebUSB,
-  through one PICOBOOT crate
+  through the `picoboot` crate (not our own)
 - Web interface in Rust with Yew; server on SQLite (`rusqlite`, bundled)

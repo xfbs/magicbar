@@ -5,6 +5,8 @@
 
 mod config;
 mod device;
+mod elf;
+mod flash;
 mod parse;
 mod remote;
 mod server;
@@ -29,7 +31,7 @@ use crate::device::{Device, Target};
     version,
     about = "Set up and control magicbars",
     override_usage = "magicbar <DEVICE> <COMMAND>   (DEVICE: usb, usb:2, or a name)\n       magicbar devices\n       magicbar login NAME CODE\n       magicbar logout NAME",
-    after_help = "Device commands: info, settings, time, notify, logs, wifi, setup, server, login, logins, logout,\nreboot, bootsel. See `magicbar usb --help`."
+    after_help = "Device commands: info, settings, time, notify, logs, wifi, setup, server, login, logins, logout,\nflash, factory-reset, reboot, bootsel. See `magicbar usb --help`."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -137,6 +139,14 @@ enum Command {
         /// Name or key fingerprint (`a1b2-c3d4`).
         who: String,
     },
+    /// Write the firmware built into this magicbar (board on USB; settings kept).
+    Flash,
+    /// Erase everything the board has saved, its key too, so it starts as new.
+    FactoryReset {
+        /// Don't ask first.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Restart the device (settings are saved first).
     Reboot,
     /// Restart the device into its USB boot mode, ready for `picotool load`.
@@ -227,6 +237,8 @@ fn run(target: &Target, command: Command) -> Result<()> {
         Command::Login { name, label } => server::login(target, &name, label.as_deref()),
         Command::Logins => server::logins(target),
         Command::Logout { who } => server::logout_other(target, &who),
+        Command::Flash => flash::flash(target),
+        Command::FactoryReset { yes } => flash::factory_reset(target, yes),
         Command::Reboot => simple(target, Request::Reboot, "restarting"),
         Command::Bootsel => simple(target, Request::Bootsel, "restarting into USB boot mode"),
     }

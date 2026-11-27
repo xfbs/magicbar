@@ -183,6 +183,10 @@ impl App for Alarm {
         matches!(self.state, State::Ringing { .. } | State::Snoozed { .. })
     }
 
+    fn stays_on(&self) -> bool {
+        matches!(self.state, State::Snoozed { .. })
+    }
+
     fn handle(&mut self, event: Event, ctx: &Ctx) {
         let press = (self.state, event.button, event.press);
         match press {

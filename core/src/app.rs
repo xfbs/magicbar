@@ -115,6 +115,13 @@ pub trait App {
         false
     }
 
+    /// Whether the app is busy with something worth watching (a countdown running
+    /// or paused): the display then stays on it instead of going back to the home app
+    /// after [`IDLE_HOME_MS`] without a press.
+    fn stays_on(&self) -> bool {
+        false
+    }
+
     /// Called every frame for every app, visible or not. Return an alert to interrupt
     /// whatever is showing (e.g. a timer that ran out).
     fn tick(&mut self, _ctx: &Ctx) -> Option<Alert> {
@@ -148,7 +155,9 @@ pub const NAME_MS: u64 = 1000;
 pub const SLIDE_MS: u64 = 250;
 /// The menu closes after this long without a press.
 pub const MENU_TIMEOUT_MS: u64 = 30_000;
-/// After this long without a press, go back to the home app (the first one).
+/// After this long without a press, go back to the home app (the first one), unless
+/// the app showing [stays on](App::stays_on). Counted from the last press or the
+/// last moment the app was busy, whichever is later.
 pub const IDLE_HOME_MS: u64 = 5 * 60_000;
 /// Notifications waiting at most; the oldest is dropped when full.
 pub const MAX_NOTIFICATIONS: usize = 8;
@@ -355,6 +364,8 @@ pub struct Manager<'a, const N: usize> {
     /// Sound for the hardware side to play next.
     sound: Option<Sound>,
     last_input_ms: u64,
+    /// The last moment the app showing was busy ([`App::stays_on`]).
+    last_busy_ms: u64,
     menu: Menu,
     /// What `render` drew last, for swiping it out.
     last_frame: Framebuffer,
@@ -405,6 +416,7 @@ impl<'a, const N: usize> Manager<'a, N> {
             menu_glow_view: None,
             sound: None,
             last_input_ms: now_ms,
+            last_busy_ms: now_ms,
             menu: Menu::new(),
             last_frame: Framebuffer::new(),
             swallowed: [false; Button::ALL.len()],
@@ -963,7 +975,12 @@ impl<'a, const N: usize> Manager<'a, N> {
         if self.mode == Mode::Menu && idle >= MENU_TIMEOUT_MS {
             self.mode = Mode::App;
         }
-        if idle >= IDLE_HOME_MS && self.current != 0 {
+        // Back to the home app after a while, but not away from something running.
+        if self.apps[self.current].stays_on() {
+            self.last_busy_ms = now_ms;
+        }
+        let quiet = now_ms.saturating_sub(self.last_input_ms.max(self.last_busy_ms));
+        if quiet >= IDLE_HOME_MS && self.current != 0 {
             self.current = 0;
             self.switch = None;
             self.mode = Mode::App;
@@ -1447,6 +1464,36 @@ mod tests {
             m.notify("n", Rgb888::WHITE);
         }
         assert_eq!(m.notification_count(), MAX_NOTIFICATIONS);
+    }
+
+    #[test]
+    fn a_running_countdown_keeps_the_display() {
+        use crate::apps::pomodoro::Pomodoro;
+        let mut home = Rec::new("X", Rgb888::RED);
+        let mut pomodoro = Pomodoro::new();
+        let mut m = Manager::new([&mut home, &mut pomodoro], 0);
+        short(&mut m, Button::A, 0);
+        assert_eq!(m.current_name(), "POMODORO");
+        short(&mut m, Button::C, 1000); // start a 25-minute session
+        let minute = 60_000;
+        for t in (1000..20 * minute).step_by(10_000) {
+            screen(&mut m, t);
+        }
+        assert_eq!(m.current_name(), "POMODORO", "20 minutes, no press: still there");
+
+        short(&mut m, Button::C, 20 * minute); // pause
+        screen(&mut m, 27 * minute);
+        assert_eq!(m.current_name(), "POMODORO", "paused counts as busy too");
+
+        // Reset (hold C): idle now, and 5 minutes from here it goes home.
+        m.handle(ev(Button::C, Press::Down), 28 * minute);
+        m.handle(ev(Button::C, Press::Long), 28 * minute + 500);
+        m.handle(ev(Button::C, Press::Up), 28 * minute + 600);
+        screen(&mut m, 28 * minute + 600);
+        screen(&mut m, 28 * minute + 600 + IDLE_HOME_MS - 1);
+        assert_eq!(m.current_name(), "POMODORO");
+        screen(&mut m, 28 * minute + 600 + IDLE_HOME_MS);
+        assert_eq!(m.current_name(), "X", "then home");
     }
 
     #[test]

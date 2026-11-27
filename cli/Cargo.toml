@@ -19,6 +19,9 @@ getrandom = "0.3"
 heapless = "0.9"
 magicbar-protocol = { version = "0.1.0", path = "../protocol", features = ["host"] }
 nusb = "0.2"
+picoboot = "0.4"
+picoboot-nusb = "0.1"
+pollster = "1"
 rand_core = "0.6"
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }

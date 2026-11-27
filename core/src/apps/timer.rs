@@ -134,6 +134,10 @@ impl App for Timer {
         self.state == State::Stopped
     }
 
+    fn stays_on(&self) -> bool {
+        matches!(self.state, State::Running { .. } | State::Paused { .. })
+    }
+
     fn handle(&mut self, event: Event, ctx: &Ctx) {
         let now = ctx.now_ms;
         let before = self.state;

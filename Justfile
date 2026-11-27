@@ -35,3 +35,7 @@ size:
 deny:
   cargo deny check
   cargo deny --manifest-path firmware/Cargo.toml check
+
+# Build the firmware, then install the CLI with it built in (`magicbar usb flash`).
+cli: firmware
+  cargo install --path cli --locked

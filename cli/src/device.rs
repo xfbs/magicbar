@@ -95,6 +95,11 @@ pub struct UsbBoard {
 }
 
 impl UsbBoard {
+    /// What USB says about it.
+    pub fn info(&self) -> &DeviceInfo {
+        &self.info
+    }
+
     /// Its USB serial number (the chip's ID), if it has one.
     pub fn serial(&self) -> Option<&str> {
         self.info.serial_number()

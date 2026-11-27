@@ -266,6 +266,10 @@ impl App for Pomodoro {
         true // reset the cycle
     }
 
+    fn stays_on(&self) -> bool {
+        self.run != Run::Idle
+    }
+
     fn handle(&mut self, event: Event, ctx: &Ctx) {
         let now = ctx.now_ms;
         let before = (self.phase, self.done, run_kind(self.run));

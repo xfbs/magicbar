@@ -22,18 +22,19 @@ Docs: [how it works](docs/architecture.md), [running a server](docs/server.md),
 ## Getting started
 
 You need a Galactic Unicorn with a Pico 2 W, a USB cable, Rust (stable) and
-[`picotool`](https://github.com/raspberrypi/picotool).
+[`just`](https://github.com/casey/just).
 
 ```sh
 rustup target add thumbv8m.main-none-eabihf
-cd firmware && cargo run --release        # build and flash the board
-cd .. && cargo install --path cli         # installs `magicbar`
+just cli                                  # builds the firmware, installs `magicbar` with it inside
+magicbar usb flash                        # writes that firmware to the board
 magicbar usb setup                        # Wi-Fi and clock, guided
 ```
 
 A board already running this firmware restarts into its USB boot mode by itself
 when you flash it. The first time, hold **BOOTSEL** while plugging it in.
-Settings survive reflashing.
+Settings survive reflashing. (`cd firmware && cargo run --release` flashes with
+[`picotool`](https://github.com/raspberrypi/picotool) instead, for development.)
 
 ## The `magicbar` command
 
@@ -54,6 +55,8 @@ boards you've logged in to through a server (see below).
 | `magicbar usb notify "build failed" --color red` | show a notification |
 | `magicbar usb logs` | the board's log since it started, then new lines as they come |
 | `magicbar usb wifi` | Wi-Fi status; also `wifi set NAME`, `wifi scan`, `wifi forget` |
+| `magicbar usb flash` | write the firmware built into this `magicbar` (settings kept) |
+| `magicbar usb factory-reset` | erase everything the board saved, its key too: it starts as new |
 | `magicbar usb reboot` / `bootsel` | restart / restart into USB boot mode |
 
 Changing the Wi-Fi network is safe even from afar: the board tries the new network
@@ -101,7 +104,8 @@ The command keeps its key in `~/.config/magicbar/key` and the boards it knows in
 - **Notifications** stay until C dismisses them
 - **A login question** (`LOGIN? laptop`): hold C to accept, tap D to decline.
   It goes away by itself after 2 minutes
-- After 5 minutes without a press, the board goes back to the clock
+- After 5 minutes without a press, the board goes back to the clock, unless a
+  Timer, Pomodoro or snoozed alarm is counting down on screen
 
 The Network app has four screens (C for the next one): an overview, Wi-Fi
 details, the server connection, and the login code. Green means connected, amber

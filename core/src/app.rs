@@ -185,19 +185,21 @@ enum Mode {
 #[derive(Clone, Debug)]
 struct Switch {
     started_ms: u64,
-    /// The name comes in from the right (next app, A) or the left (previous, B).
-    from_right: bool,
+    /// The name comes in from above (next app, A: everything moves down) or from
+    /// below (previous, B: everything moves up).
+    from_above: bool,
     /// The screen when the switch started, to swipe out.
     from: Framebuffer,
 }
 
-/// How far a swipe has got at `elapsed` ms, `0..=WIDTH` pixels, easing out (fast
+/// How far a swipe over `distance` pixels has got at `elapsed` ms, `0..=distance`,
+/// easing out (fast
 /// start, gentle stop).
-pub(crate) fn swipe_offset(elapsed: u64) -> i32 {
+pub(crate) fn swipe_offset(elapsed: u64, distance: usize) -> i32 {
     let t = elapsed.min(SLIDE_MS) * 1000 / SLIDE_MS; // 0..=1000
     let rest = 1000 - t;
     let eased = 1000 - rest * rest * rest / 1_000_000; // ease-out cubic
-    (WIDTH as u64 * eased / 1000) as i32
+    (distance as u64 * eased / 1000) as i32
 }
 
 /// What's on screen, to notice when it changes to something else (and crossfade).
@@ -870,7 +872,9 @@ impl<'a, const N: usize> Manager<'a, N> {
                 );
             }
             Mode::App => match (event.button, event.press) {
-                // A: next app, everything moves left; B: previous, everything moves right.
+                // A: next app, up the list (it slides in from above, everything moves
+                // down); B: previous, the other way.
+                // A: up the list, the next app comes from above.
                 (Button::A, Press::Short) => self.switch_by(1, true, now_ms),
                 (Button::B, Press::Short) => self.switch_by(N - 1, false, now_ms),
                 (Button::A | Button::B, _) => {}
@@ -888,13 +892,13 @@ impl<'a, const N: usize> Manager<'a, N> {
         }
     }
 
-    fn switch_by(&mut self, step: usize, from_right: bool, now_ms: u64) {
+    fn switch_by(&mut self, step: usize, from_above: bool, now_ms: u64) {
         if N == 1 {
             return;
         }
         self.current = (self.current + step) % N;
         self.switch =
-            Some(Switch { started_ms: now_ms, from_right, from: self.last_frame.clone() });
+            Some(Switch { started_ms: now_ms, from_above, from: self.last_frame.clone() });
         self.apps[self.current].shown(&Ctx {
             now_ms,
             clock: &self.clock,
@@ -1079,17 +1083,18 @@ impl<'a, const N: usize> Manager<'a, N> {
                 match &self.switch {
                     Some(s) if now_ms.saturating_sub(s.started_ms) < NAME_MS => {
                         self.screen = Screen::Switching;
-                        let offset = swipe_offset(now_ms.saturating_sub(s.started_ms));
-                        // Name from the right: everything moves left, and vice versa.
-                        let dir = if s.from_right { -1 } else { 1 };
-                        fb.blit(&s.from, dir * offset);
-                        let name_dx = -dir * (WIDTH as i32 - offset);
+                        let offset = swipe_offset(now_ms.saturating_sub(s.started_ms), HEIGHT);
+                        // Name from above: everything moves down, and vice versa.
+                        let dir = if s.from_above { 1 } else { -1 };
+                        fb.blit_y(&s.from, dir * offset);
+                        let mut name = Framebuffer::new();
                         let Ok(()) = text::draw_centered(
                             self.apps[self.current].name(),
                             Rgb888::WHITE,
-                            name_dx,
-                            fb,
+                            0,
+                            &mut name,
                         );
+                        fb.blit_y(&name, -dir * (HEIGHT as i32 - offset));
                     }
                     _ => {
                         self.screen = Screen::App(self.current);
@@ -1254,11 +1259,11 @@ mod tests {
         screen(&mut m, 0); // all red
         short(&mut m, Button::A, 100);
 
-        // A: everything moves left. Part way: red still on the left, gone from the
-        // right where the name comes in.
+        // A: everything moves down. Part way: red still at the bottom, gone from the
+        // top where the name comes in.
         let mid = screen(&mut m, 100 + SLIDE_MS / 4);
-        assert_eq!(mid.pixel(0, 0), Rgb888::RED);
-        assert_eq!(mid.pixel(WIDTH - 1, 0), Rgb888::BLACK);
+        assert_eq!(mid.pixel(0, HEIGHT - 1), Rgb888::RED);
+        assert_eq!(mid.pixel(0, 0), Rgb888::BLACK);
 
         // Done: no red left, just the name.
         let done = screen(&mut m, 100 + SLIDE_MS);
@@ -1273,17 +1278,19 @@ mod tests {
         screen(&mut m, 0);
         short(&mut m, Button::B, 100);
         let mid = screen(&mut m, 100 + SLIDE_MS / 4);
-        assert_eq!(mid.pixel(0, 0), Rgb888::BLACK, "red moved right");
-        assert_eq!(mid.pixel(WIDTH - 1, 0), Rgb888::RED);
+        assert_eq!(mid.pixel(0, HEIGHT - 1), Rgb888::BLACK, "red moved up");
+        assert_eq!(mid.pixel(0, 0), Rgb888::RED);
     }
 
     #[test]
     fn swipe_eases_out() {
-        assert_eq!(swipe_offset(0), 0);
-        assert_eq!(swipe_offset(SLIDE_MS), WIDTH as i32);
-        assert_eq!(swipe_offset(SLIDE_MS * 2), WIDTH as i32);
-        let quarter = swipe_offset(SLIDE_MS / 4);
-        assert!(quarter > WIDTH as i32 / 4, "fast start: {quarter}");
+        for distance in [WIDTH, HEIGHT] {
+            assert_eq!(swipe_offset(0, distance), 0);
+            assert_eq!(swipe_offset(SLIDE_MS, distance), distance as i32);
+            assert_eq!(swipe_offset(SLIDE_MS * 2, distance), distance as i32);
+            let quarter = swipe_offset(SLIDE_MS / 4, distance);
+            assert!(quarter > distance as i32 / 4, "fast start: {quarter} of {distance}");
+        }
     }
 
     #[test]

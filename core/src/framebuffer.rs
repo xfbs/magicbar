@@ -42,6 +42,16 @@ impl Framebuffer {
         }
     }
 
+    /// Copy `src` onto this one, shifted down by `dy` (up if negative). Rows shifted
+    /// off the edge are dropped; uncovered ones are left as they are.
+    pub fn blit_y(&mut self, src: &Framebuffer, dy: i32) {
+        for (y, row) in src.pixels.iter().enumerate() {
+            if let Ok(to @ 0..HEIGHT) = usize::try_from(y as i32 + dy) {
+                self.pixels[to] = *row;
+            }
+        }
+    }
+
     /// Copy every pixel onto another target, e.g. the display driver's buffer.
     pub fn draw_to<D>(&self, target: &mut D) -> Result<(), D::Error>
     where

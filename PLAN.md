@@ -160,8 +160,8 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
   - [x] Apps crossfade when their state changes (Pomodoro reset / skip / next
     phase, Timer start / reset / finish / editor, Alarm on / off); waiting
     Pomodoro and Alarm (off) show the time at full
-  - [ ] Later: app switching slides up and down (instead of left and right), and
-    moving through the menu slides left and right (instead of crossfading)
+  - [x] App switching slides up and down: A brings the next app in from above.
+    (The menu keeps its crossfade; a sideways slide there is an idea to try later)
 - [ ] System notifications (e.g. `NEW WIFI FAILED`) go away by themselves
   (scroll once, like Pomodoro's `BREAK`) instead of waiting for C
 - [ ] Alarm sound: a choice of a few in the alarm's settings
@@ -226,7 +226,8 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
 - Wi-Fi: one network; status in a Network app (no indicator)
 - SNTP for time, kept as an option (`SYSTEM › NTP`) next to the server
 - A = next / + everywhere (apps, menu list, values), B = previous / −. A is the
-  top button. A swipes left, B right
+  top button. A swipes left, B right (later: apps slide vertically, A from above;
+  pages within an app slide sideways)
 - Server design: one Noise layer (`IK`), server trusted with full access (web
   interface, calendar, maybe OTA); X25519 keys; logins = the board's code + hold C
   on the board; CLI and web logins expire after 30 days unused

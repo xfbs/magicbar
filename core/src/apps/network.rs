@@ -317,7 +317,7 @@ impl App for Network {
         match self.swipe {
             Some((from, from_since, started)) if now_ms.saturating_sub(started) < SLIDE_MS => {
                 // The old screen goes out to the left, the new one comes in from the right.
-                let offset = swipe_offset(now_ms.saturating_sub(started));
+                let offset = swipe_offset(now_ms.saturating_sub(started), WIDTH);
                 let mut old = Framebuffer::new();
                 draw_page(PAGES[from], ctx, now_ms.saturating_sub(from_since), &mut old);
                 let mut new = Framebuffer::new();

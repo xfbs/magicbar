@@ -265,6 +265,7 @@ const SYSTEM_SETTINGS: &[(&str, Setting)] = &[
             kind: Kind::Number { min: 0, max: levels::STEPS as i32, step: 1, format: format_plain },
         },
     ),
+    ("NTP", Setting { label: "NTP", kind: Kind::Toggle }),
 ];
 
 /// Owns the apps and decides what is on screen.
@@ -284,6 +285,8 @@ pub struct Manager<'a, const N: usize> {
     swallowed: [bool; Button::ALL.len()],
     clock: WallClock,
     wifi: WifiStatus,
+    /// Whether to set the clock from NTP (the firmware does the network part).
+    ntp: bool,
     /// Brightness step, `MIN_BRIGHTNESS..=STEPS`.
     brightness: u8,
     /// Volume step, `0..=STEPS`.
@@ -316,6 +319,7 @@ impl<'a, const N: usize> Manager<'a, N> {
             swallowed: [false; Button::ALL.len()],
             clock: WallClock::new(),
             wifi: WifiStatus::new(),
+            ntp: true,
             brightness: levels::STEPS / 2,
             volume: levels::STEPS / 2,
             display_on: true,
@@ -337,6 +341,11 @@ impl<'a, const N: usize> Manager<'a, N> {
     /// The wall clock, to set the time or time zone.
     pub fn clock_mut(&mut self) -> &mut WallClock {
         &mut self.clock
+    }
+
+    /// Whether the clock should be set from network time (NTP). On by default.
+    pub fn ntp_enabled(&self) -> bool {
+        self.ntp
     }
 
     /// Tell apps how Wi-Fi is doing (the firmware calls this every frame).
@@ -388,6 +397,7 @@ impl<'a, const N: usize> Manager<'a, N> {
         ] {
             let _ = out.push((persist::key("SYS", name), Value::Number(value)));
         }
+        let _ = out.push((persist::key("SYS", "NTP"), Value::Toggle(self.ntp)));
         out
     }
 
@@ -407,6 +417,12 @@ impl<'a, const N: usize> Manager<'a, N> {
         if key == persist::key("SYS", "BRIGHT") {
             if let Some(n) = number(value) {
                 self.brightness = n.clamp(levels::MIN_BRIGHTNESS.into(), levels::STEPS.into()) as u8;
+            }
+            return;
+        }
+        if key == persist::key("SYS", "NTP") {
+            if let Value::Toggle(on) = value {
+                self.ntp = on;
             }
             return;
         }
@@ -442,11 +458,12 @@ impl<'a, const N: usize> Manager<'a, N> {
             n -= count;
         }
         let &(_, setting) = SYSTEM_SETTINGS.get(n)?;
-        let value = Value::Number(match setting.label {
-            "UTC" => self.clock.utc_offset_min(self.last_render_ms),
-            "BRIGHT" => self.brightness.into(),
-            _ => self.volume.into(),
-        });
+        let value = match setting.label {
+            "UTC" => Value::Number(self.clock.utc_offset_min(self.last_render_ms)),
+            "BRIGHT" => Value::Number(self.brightness.into()),
+            "NTP" => Value::Toggle(self.ntp),
+            _ => Value::Number(self.volume.into()),
+        };
         Some(Entry { app: SYSTEM, setting, value })
     }
 
@@ -606,7 +623,7 @@ impl<'a, const N: usize> Manager<'a, N> {
 
         match self.mode {
             Mode::Menu => {
-                let mut system = menu::System { clock: &mut self.clock, now_ms };
+                let mut system = menu::System { clock: &mut self.clock, now_ms, ntp: &mut self.ntp };
                 let mut sources = Sources {
                     app: self.apps[self.current].settings(),
                     system: &mut system,
@@ -724,7 +741,7 @@ impl<'a, const N: usize> Manager<'a, N> {
 
         match self.mode {
             Mode::Menu => {
-                let mut system = menu::System { clock: &mut self.clock, now_ms };
+                let mut system = menu::System { clock: &mut self.clock, now_ms, ntp: &mut self.ntp };
                 let mut sources = Sources {
                     app: self.apps[self.current].settings(),
                     system: &mut system,
@@ -1187,7 +1204,7 @@ mod tests {
         }
         assert_eq!(
             names,
-            ["ALARM ON", "ALARM TIME", "ALARM DAYS", "ALARM SNOOZE", "SYSTEM UTC", "SYSTEM BRIGHT", "SYSTEM VOLUME"]
+            ["ALARM ON", "ALARM TIME", "ALARM DAYS", "ALARM SNOOZE", "SYSTEM UTC", "SYSTEM BRIGHT", "SYSTEM VOLUME", "SYSTEM NTP"]
         );
 
         assert_eq!(m.set_entry("alarm", "time", Value::Time { hour: 6, minute: 45 }), Ok(()));
@@ -1200,6 +1217,10 @@ mod tests {
         assert_eq!(m.volume(), 3.0 / f32::from(levels::STEPS));
         assert_eq!(m.set_entry("system", "utc", Value::Number(330)), Ok(()));
         assert_eq!(m.clock().utc_offset_min(0), 330);
+        assert!(m.ntp_enabled());
+        assert_eq!(m.set_entry("system", "ntp", Value::Toggle(false)), Ok(()));
+        assert!(!m.ntp_enabled());
+        assert!(m.snapshot().contains(&(persist::key("SYS", "NTP"), Value::Toggle(false))), "saved");
     }
 
     #[test]

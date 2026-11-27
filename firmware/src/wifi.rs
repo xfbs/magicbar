@@ -194,6 +194,7 @@ pub async fn wifi_task(spawner: Spawner, p: Peripherals) -> ! {
         RoscRng.next_u64(),
     );
     spawner.spawn(net_task(runner).unwrap());
+    spawner.spawn(crate::ntp::ntp_task(stack).unwrap());
 
     update(|s| s.state = WifiState::Off);
     run(&mut control, stack).await

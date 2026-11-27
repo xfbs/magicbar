@@ -14,6 +14,7 @@
 //! - [`time`], [`zone`]: wall clock, calendar, time zones with daylight saving
 //! - [`persist`]: saving settings across reboots
 //! - [`net`]: Wi-Fi credentials and status, as plain data
+//! - [`ntp`]: SNTP packets (network time)
 //! - [`scene`], [`text`]: drawing helpers
 #![cfg_attr(not(test), no_std)]
 
@@ -25,6 +26,7 @@ pub mod levels;
 pub mod logring;
 pub mod menu;
 pub mod net;
+pub mod ntp;
 pub mod persist;
 pub mod scene;
 pub mod settings;

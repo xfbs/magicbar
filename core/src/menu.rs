@@ -36,6 +36,8 @@ pub struct System<'c> {
     pub clock: &'c mut WallClock,
     /// Now, in ms since boot.
     pub now_ms: u64,
+    /// Whether to set the clock from network time servers (NTP).
+    pub ntp: &'c mut bool,
 }
 
 const SYSTEM: &[Setting] = &[
@@ -50,6 +52,7 @@ const SYSTEM: &[Setting] = &[
             format: format_utc_offset,
         },
     },
+    Setting { label: "NTP", kind: Kind::Toggle },
 ];
 
 /// Minutes from UTC as `+1`, `-3:30`, `+5:45`, `0`.
@@ -90,7 +93,8 @@ impl Settings for System<'_> {
         match index {
             0 => Value::Time { hour: t.hour, minute: t.minute },
             1 => Value::Date { year: t.year, month: t.month, day: t.day },
-            _ => Value::Number(self.clock.utc_offset_min(self.now_ms)),
+            2 => Value::Number(self.clock.utc_offset_min(self.now_ms)),
+            _ => Value::Toggle(*self.ntp),
         }
     }
 
@@ -108,6 +112,7 @@ impl Settings for System<'_> {
             // Keeps the moment in time; only the local reading changes. A fixed offset:
             // this drops any daylight-saving rule (`magicbar time sync` sets one).
             Value::Number(minutes) if index == 2 => self.clock.set_utc_offset_min(minutes),
+            Value::Toggle(on) if index == 3 => *self.ntp = on,
             _ => {}
         }
     }
@@ -384,7 +389,7 @@ mod tests {
     fn toggle_flips_and_choice_edits() {
         let mut fake = Fake { on: false, choice: 0 };
         let mut clock = WallClock::new();
-        let mut system = System { clock: &mut clock, now_ms: 0 };
+        let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true };
         let mut src = Sources { app: Some(&mut fake), system: &mut system };
         let mut menu = Menu::new();
 
@@ -410,7 +415,7 @@ mod tests {
     #[test]
     fn system_page_and_back_out() {
         let mut clock = WallClock::new();
-        let mut system = System { clock: &mut clock, now_ms: 0 };
+        let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true };
         let mut src = Sources { app: None, system: &mut system };
         let mut menu = Menu::new();
         assert_eq!(menu.item(&src), Item::OpenSystem, "no app settings: SYSTEM first");
@@ -425,7 +430,7 @@ mod tests {
     fn set_the_time_on_the_device() {
         let mut clock = WallClock::new();
         clock.set_utc_offset_min(60);
-        let mut system = System { clock: &mut clock, now_ms: 5000 };
+        let mut system = System { clock: &mut clock, now_ms: 5000, ntp: &mut true };
         let mut src = Sources { app: None, system: &mut system };
         let mut menu = Menu::new();
         short(&mut menu, Button::C, &mut src); // SYSTEM
@@ -447,7 +452,7 @@ mod tests {
         let mut clock = WallClock::new();
         let start = DateTime { year: 2026, month: 3, day: 10, hour: 14, minute: 20, second: 0, weekday: 0 };
         clock.set_local(0, &start);
-        let mut system = System { clock: &mut clock, now_ms: 0 };
+        let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true };
         let mut src = Sources { app: None, system: &mut system };
         let mut menu = Menu::new();
         short(&mut menu, Button::C, &mut src); // SYSTEM
@@ -466,7 +471,7 @@ mod tests {
     fn browse_screen() {
         let mut fake = Fake { on: true, choice: 1 };
         let mut clock = WallClock::new();
-        let mut system = System { clock: &mut clock, now_ms: 0 };
+        let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true };
         let mut src = Sources { app: Some(&mut fake), system: &mut system };
         let mut fb = Framebuffer::new();
         Menu::new().render(0, &mut src, &mut fb);

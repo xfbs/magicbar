@@ -37,6 +37,7 @@ use pico_graphics::PenRgb888;
 
 mod config;
 mod logbuf;
+mod ntp;
 mod usb;
 mod wifi;
 
@@ -187,7 +188,15 @@ async fn main(spawner: Spawner) {
         // Brightness applies to pixels written after it is set, so before `update`.
         unicorn.set_brightness(manager.brightness());
         unicorn.set_volume(manager.volume());
+        let mut save_time_now = false;
         manager.set_wifi(wifi::status());
+        ntp::ENABLED.store(manager.ntp_enabled(), core::sync::atomic::Ordering::Relaxed);
+        if let Some(synced) = ntp::SYNCED.try_take()
+            && manager.ntp_enabled()
+        {
+            manager.clock_mut().set(synced.at_ms, synced.unix_ms);
+            save_time_now = true;
+        }
         manager.render(now_ms, &buttons, &mut fb);
         let Ok(()) = fb.draw_to(&mut graphics);
         unicorn.update(&graphics);
@@ -199,7 +208,6 @@ async fn main(spawner: Spawner) {
         player.poll(now_ms, |play| play_note(&mut unicorn, play));
 
         // A request from the CLI: answer it between frames.
-        let mut save_time_now = false;
         if let Ok(request) = config::REQUESTS.try_receive() {
             let is_secret = matches!(request, magicbar_protocol::Request::WifiSet { .. });
             // Not log reads (they'd log themselves forever), and never a password.

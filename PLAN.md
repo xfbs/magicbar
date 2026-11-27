@@ -315,8 +315,10 @@ driver) on PIO1, DMA channel 3. The chip's own firmware (~230 KiB) is built in.
   `wifi forget`, `magicbar setup` (Wi-Fi + time)
 - [x] **3c Network app:** shows Wi-Fi state, network, IP, signal; later the server
   connection. Status is plain data in `core`, filled in by the firmware
-- [ ] **3d Network time:** SNTP (`pool.ntp.org`) once connected, as an interim
-  until the server provides time (plain NTP can be spoofed on the LAN)
+- [x] **3d Network time:** SNTP (`pool.ntp.org`) once connected, then every 6 h;
+  failures retry after 1 min, slowing to 1 h. Kept as an option (`SYSTEM › NTP`,
+  on by default) for boards that never connect to a server. Replies must echo a
+  random value (stops blind spoofing; plain NTP can't stop someone on the LAN)
 - [ ] Device key pair, `magicbar pair` over USB
 - [ ] `server/`: Noise listener, device registry by key, routing
 - [ ] Device ↔ server connection, time sync
@@ -369,4 +371,4 @@ driver) on PIO1, DMA channel 3. The chip's own firmware (~230 KiB) is built in.
 - No `magicbar flash` for now: picotool does it
 - Time zones are POSIX TZ strings, taken from the system's zone files (protocol v2)
 - Wi-Fi: one network, set over USB only; status in a Network app (no indicator)
-- SNTP for time until the server exists
+- SNTP for time, kept as an option (`SYSTEM › NTP`) next to the server

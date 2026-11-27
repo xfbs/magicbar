@@ -46,48 +46,135 @@ Done:
 Then a review: CI (`just check`), server fixes and limits, and Wi-Fi changes that
 fall back to the old network.
 
-**Not yet tried on the board:** the Wi-Fi fallback (protocol 7).
-
 ## Next
 
-### 4D. Calendar
+Roughly in order, top to bottom. Tick items off here; finished work is described in
+[`docs/`](docs/), and decisions go in the log below.
 
-- **Server:** fetches iCal links, expands repeating events, and sends the next
-  24 h (at most 20 events) when they change
-- **Board:** a Calendar app shows the next event and a countdown, and makes its
-  own reminders, so they work offline
-- Events in RAM first (see open questions)
+### 1. Shipping: releases, flashing, deploying
 
-### 4E. More from the server
+- [ ] **Check on the board** what hasn't run there yet: login with a code (ask,
+  accept, decline), `LOGOUT ALL` / `CODE NEW`, the four Network screens, Wi-Fi
+  set through the server
+- [ ] **Protocol compatibility and extensions,** one piece of work (it reshapes
+  the protocol once):
+  - The server stops reading requests: `Forward` carries the request as bytes,
+    and the server only checks the login and passes them on. New requests then
+    never need a server update. USB-only requests are enforced by the board alone
+    (it already does)
+  - The board decodes requests itself and answers `Unsupported` to ones it
+    doesn't know, instead of failing
+  - The server accepts a range of envelope versions, and messages are only ever
+    added, so firmware, CLI and server can be updated one at a time. Needed before
+    auto-deploy: a deploy must never cut boards off
+  - Extensions get their own channel, `Request::App { app, payload }` →
+    `Response::App { payload }`, routed on the board to that app's message
+    handler. Variants are numbered by position in postcard, so extensions in a
+    fork could otherwise collide with ours
+  - Payloads fit in a frame (1024 bytes)
+- [ ] **Releases:** a tag builds the CLI for Linux (musl, x86_64 and aarch64, runs
+  anywhere), macOS and Windows, plus the server for Linux (musl). Attached to a
+  GitHub release
+- [ ] **Windows and the board's USB interface:** check on a real Windows machine
+  whether the CLI can open it as is. Likely not: Windows attaches no driver to a
+  vendor-specific interface unless the firmware asks for WinUSB (Microsoft OS 2.0
+  descriptors), or the user runs Zadig. The same descriptors are needed for
+  WebUSB on Windows
+- [ ] **The CLI flashes the board:** release builds carry the matching firmware,
+  so the two never drift apart. `magicbar usb flash` restarts the board into its
+  boot mode and writes it over the boot ROM's own USB protocol (PICOBOOT), no
+  picotool. `--file` for development builds
+  - PICOBOOT as a small crate that doesn't care how bytes reach the board: the
+    CLI uses it over `nusb`, the web interface over WebUSB
+- [ ] **Server on magicbar.xfbs.net** (1 GB, 1 core, IPv4): systemd (unit in
+  [`docs/server.md`](docs/server.md)), a test from another network
+- [ ] **Auto-deploy:** CI builds the server and deploys it to magicbar.xfbs.net
+  over SSH on every push to `main` (or every release)
 
-- **Web interface:** cookie logins (random 256-bit, `HttpOnly`, `Secure`,
-  `SameSite`; the server keeps a hash), the list of logins, settings, Wi-Fi
-- **CI status** in the Status app
-- **HTTP notify** for scripts
+### 2. Server
 
-### 5. Later
+- [ ] **SQLite instead of JSON files** (`rusqlite`, bundled, so the musl build
+  stays one file). Imports the JSON files once. Before tokens and web logins,
+  which add tables
 
-- Signed firmware updates over the network (A/B slots), with the signing key off
-  the server
-- Locked mode: a board setting that accepts only notifications, calendar and
+### 3. CI on the display
+
+- [ ] **Notifications over HTTP:** a server URL plus a per-board token, for
+  scripts and CI. Tokens made and revoked from the CLI
+- [ ] **Status app with real data:** coloured slots for pipelines (pushed over
+  HTTP, or the server polls GitHub Actions)
+
+### 4. Calendar (4D)
+
+- [ ] **Server:** fetch iCal links, expand repeating events, send the next 24 h
+  (at most 20 events) when they change
+- [ ] **Board:** a Calendar app with the next event and a countdown; its own
+  reminders, so they work offline. Events in RAM first (see open questions)
+
+### 5. Web interface (4E)
+
+- [ ] **In Rust with Yew** (WebAssembly), served by the server, sharing the
+  `protocol` types
+- [ ] Cookie logins (random 256-bit, `HttpOnly`, `Secure`, `SameSite`; the server
+  keeps a hash), the list of logins, settings, Wi-Fi
+- [ ] Decide how the server's per-address limits work behind a reverse proxy
+- [ ] **Flashing over WebUSB** (Chrome and Edge; not Firefox or Safari): the page
+  sends `Bootsel` to the running board, then writes the firmware to the boot ROM
+  over PICOBOOT (the browser asks for each device once). A new board: hold BOOTSEL
+  while plugging in. Carries its matching firmware like the CLI. Linux needs a
+  udev rule (the CLI does too); Windows the WinUSB descriptors
+- [ ] **Setup in the browser** over WebUSB, like `magicbar usb setup` (Wi-Fi,
+  clock): a board can be set up without installing anything
+
+### 6. Updates over the network
+
+- [ ] **Find out first** how hard it is: the RP2350 boot ROM has A/B partitions
+  with "try before you buy", or `embassy-boot`. Settings stay at 0x1F0000; the
+  2–4 MB part of the 4 MB flash leaves room for a second copy (the firmware is
+  ~510 KB). Signing key off the server. If it's too much, the CLI's `flash` is
+  enough
+
+### Polish (any time)
+
+**CLI:**
+
+- [ ] Coloured `logs` output (by level)
+- [ ] No parenthesised remarks like `(device went away, waiting…)`: plain
+  sentences, consistent everywhere
+
+**Board:**
+
+- [ ] Smoother, nicer animation where it helps: an afterglow when the clock's
+  digits change, a pulsing dot in Pomodoro; go through the apps for more
+- [ ] System notifications (e.g. `NEW WIFI FAILED`) go away by themselves
+  (scroll once, like Pomodoro's `BREAK`) instead of waiting for C
+- [ ] Alarm sound: a choice of a few in the alarm's settings
+- [ ] Network app: show "trying home2…" while a Wi-Fi change is on trial
+- [ ] Decide whether the server queues messages for an offline board (and for
+  how long) before HTTP notifications
+
+### Later
+
+- [ ] Locked mode: a board setting that accepts only notifications, calendar and
   status from the server; anything else must be signed by a key enrolled over USB
-- Auto brightness from the light sensor
-- The firmware inside the CLI (`magicbar usb flash`, no picotool)
-- Replace `chrono` in the CLI and simulator with `jiff` (chrono is unmaintained;
-  no vulnerability)
+- [ ] Auto brightness from the light sensor
+- [ ] Replace `chrono` in the CLI and simulator with `jiff` (chrono is
+  unmaintained; no vulnerability)
 
 ### App ideas
 
 | App | Notes |
 |---|---|
-| Calendar | 4D |
-| Status | coloured slots for CI, deploys (now a demo) |
+| Calendar | above |
+| Status | above |
 | On air / busy | a big red light while in a call, from the CLI or server |
 | Ambient | more screensavers (lava lamp), dimming at night |
 | Notifications | a history to scroll back through? |
 
 ## Open questions
 
+- **Extensions in the CLI:** `cli` as a library others add subcommands to, a
+  generic `magicbar desk app NAME …` for experiments, or both?
 - **Messages to an offline board:** should the server queue notifications? For
   how long?
 - **Web interface and limits:** the server's limits go by address. If the web
@@ -147,3 +234,12 @@ fall back to the old network.
 - Wi-Fi changes allowed through the server (for the web interface), made safe by
   trying the new network first and going back after 45 s if it fails (protocol 7)
 - A request that times out on the server is dropped, never carried out late
+- Extensible = new message types without touching the server: the server passes
+  requests on as bytes without reading them, and extensions use their own
+  `Request::App { app, payload }` channel (no clashes with our variants). Done
+  together with protocol compatibility
+- Settings stay at 0x1F0000 (end of the first 2 MB); the rest of the 4 MB flash
+  is for updates
+- Flashing: the CLI (embedded firmware) and later the web interface over WebUSB,
+  through one PICOBOOT crate
+- Web interface in Rust with Yew; server on SQLite (`rusqlite`, bundled)

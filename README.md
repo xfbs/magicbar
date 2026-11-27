@@ -1,81 +1,136 @@
 # magicbar
 
-A desk display for CI status on a Pimoroni Galactic Unicorn (Pico 2 W /
-RP2350), in Rust with Embassy.
+Firmware for the Pimoroni Galactic Unicorn (the **Pico 2 W** / RP2350 version), in Rust with Embassy, plus a `magicbar`
+command and an optional server.
 
-The display driver comes from
-[galactic-unicorn-oxide](https://github.com/Velrok/galactic-unicorn-oxide),
-pinned by commit.
+The 53×11 LED matrix becomes a small desk display with built-in apps: **clock**,
+**alarm**, **timer**, **pomodoro**, **status**, **network**, and a Game of Life
+screensaver. Everything works offline, from the buttons on the board or over USB.
+With a server, you can reach the board from anywhere: change settings, send
+notifications, read its log.
 
-## Run
+- **Offline first.** Clock, alarm and timer never need the network. Wi-Fi and the
+  server are extras
+- **No accounts.** Boards and computers are identified by keys. Logging in to a
+  board takes its login code *and* someone at the board holding a button
+- **One protocol.** The same requests work over USB and through the server
 
-```sh
-cargo test --workspace                # host tests: core, protocol, cli
-cargo run -p magicbar-simulator       # simulator window
-cd firmware && cargo run --release    # build and flash the board over USB
-cargo run -p magicbar-cli -- info     # talk to the board (see below)
-```
+Docs: [how it works](docs/architecture.md), [running a server](docs/server.md),
+[what's next](PLAN.md).
 
-### Server
+## Getting started
 
-```sh
-cargo run -p magicbar-server                       # prints its key; data in ./server-data
-magicbar usb server set 192.168.1.10:7700 <KEY>    # point the board at it (USB only)
-magicbar usb server                                # → connected
-magicbar usb login desk                            # the board vouches for this CLI
-magicbar desk info                                 # now through the server, from anywhere
-
-# Without USB: the login code is in the board's Network app, after "server ok"
-magicbar login desk 7Q2K-M9XD-4H6P                 # hold C on the board to accept
-magicbar desk logins                               # who's logged in
-magicbar desk logout laptop                        # end someone's login
-magicbar logout desk                               # end yours and forget the device
-```
-
-On the board, `SYSTEM › LOGOUT ALL` ends every login, and `SYSTEM › CODE NEW`
-replaces the login code.
-
-The first time, macOS may ask whether `magicbar-server` may accept incoming
-connections.
-
-Third-party licences: see `THIRD_PARTY.md`.
-
-## CLI
+You need a Galactic Unicorn with a Pico 2 W, a USB cable, Rust (stable) and
+[`picotool`](https://github.com/raspberrypi/picotool).
 
 ```sh
-cargo install --path cli              # installs `magicbar`
-magicbar devices                      # boards on USB, known devices, this CLI's key
-magicbar usb setup                    # guided: Wi-Fi + clock
-magicbar usb settings                 # all settings
-magicbar usb settings alarm time 06:45
-magicbar usb wifi                     # status; also: wifi set NAME, wifi scan, wifi forget
-magicbar usb time sync                # set the clock from this computer
-magicbar usb notify "build failed" --color red
-magicbar usb logs                     # device log since boot, then follow
+rustup target add thumbv8m.main-none-eabihf
+cd firmware && cargo run --release        # build and flash the board
+cd .. && cargo install --path cli         # installs `magicbar`
+magicbar usb setup                        # Wi-Fi and clock, guided
 ```
 
-`usb` is the board plugged in (`usb:2` if there are several). Other names will be
-devices reached through the server (`~/.config/magicbar/devices.toml`).
+A board already running this firmware restarts into its USB boot mode by itself
+when you flash it. The first time, hold **BOOTSEL** while plugging it in.
+Settings survive reflashing.
 
-- **Flashing:** a running board with this firmware (or the
-  galactic-unicorn-oxide demo) reboots into BOOTSEL by itself. Otherwise hold
-BOOTSEL while plugging in
-- **Logs:** `magicbar logs` (from boot, then live), or live only on the USB
-  serial port, e.g. `screen /dev/cu.usbmodem* 115200` (quit with `Ctrl-A K`)
+## The `magicbar` command
 
-## Controls
+```
+magicbar <DEVICE> <COMMAND>
+```
 
-The simulator maps keys to the board's buttons (see `simulator/src/main.rs`).
+`usb` is the board plugged in (`usb:2` if there are several). Other names are
+boards you've logged in to through a server (see below).
 
-| Board       | Simulator      | Does                                              |
-| ----------- | -------------- | ------------------------------------------------- |
-| A / B       | `A` / `B`      | next / previous app (Clock, Alarm, Timer, Pomodoro, Status, Network, Life) |
-| C           | `C`            | app action (Clock: date, Alarm: on/off, Timer/Pomodoro: start/pause); hold: strong action (Alarm: stop, Timer: edit, Pomodoro: reset) |
-| D           | `D`            | app action (Timer: reset, Pomodoro: skip); back / close in the menu; **hold: the menu** |
-| SLEEP       | `S`            | display off; any button wakes it                  |
-| BRIGHT+ / − | Up / Down      | brightness, 16 steps, with an overlay bar         |
-| VOL±        | `+` / `-`      | volume, 16 steps, overlay bar and a pop (the simulator prints notes) |
-| –           | `N`            | simulator only: a test notification (C dismisses) |
-| –           | `W`            | simulator only: next fake Wi-Fi state (Network app) |
+| Command | Does |
+|---|---|
+| `magicbar devices` | boards on USB, boards you know, this computer's key |
+| `magicbar usb setup` | guided setup: Wi-Fi and clock |
+| `magicbar usb info` | firmware, uptime, clock, the board's key |
+| `magicbar usb settings` | all settings; `settings alarm` one app's; `settings alarm time 06:45` changes one |
+| `magicbar usb time` / `time sync` | compare the clock with this computer / set it, with the time zone |
+| `magicbar usb notify "build failed" --color red` | show a notification |
+| `magicbar usb logs` | the board's log since it started, then new lines as they come |
+| `magicbar usb wifi` | Wi-Fi status; also `wifi set NAME`, `wifi scan`, `wifi forget` |
+| `magicbar usb reboot` / `bootsel` | restart / restart into USB boot mode |
 
-See `PLAN.md` for where this is going.
+Changing the Wi-Fi network is safe even from afar: the board tries the new network
+and keeps it only if it works (it gets an address, and reaches the server again
+if it had been connected). Otherwise it goes back to the old one after 45 s.
+
+### Through a server
+
+With a server (see [running a server](docs/server.md)), every command above works
+from anywhere, with the board's name in place of `usb`:
+
+```sh
+magicbar usb server set 192.168.1.10:7700 <KEY>   # point the board at it (USB only)
+magicbar usb server                               # → connected
+magicbar usb login desk                           # log in while it's plugged in…
+magicbar login desk 7Q2K-M9XD-4H6P                # …or with its login code: hold C on the board
+magicbar desk info                                # from now on, from anywhere
+magicbar desk logins                              # who's logged in, from where
+magicbar desk logout laptop                       # end someone's login
+magicbar logout desk                              # end yours, and forget the board
+```
+
+The login code is on the Network app's last screen. Logins that go unused for
+30 days expire. On the board, `SYSTEM › LOGOUT ALL` ends every login and
+`SYSTEM › CODE NEW` makes a new code.
+
+The command keeps its key in `~/.config/magicbar/key` and the boards it knows in
+`devices.toml` next to it (or `$XDG_CONFIG_HOME/magicbar`, or
+`$MAGICBAR_CONFIG_DIR`).
+
+## On the board
+
+| Button | Tap | Hold |
+|---|---|---|
+| **A** / **B** | next / previous app; in the menu: next / previous, + / − | repeats |
+| **C** | the app's action (Clock: date, Alarm: on/off, Timer: start/pause, Network: next screen) | the app's strong action (Alarm: stop, Timer: edit, Pomodoro: reset) |
+| **D** | the app's second action (Timer: reset, Pomodoro: skip); in the menu: back | **the menu** |
+| **SLEEP** | display off; any button wakes it | |
+| **BRIGHT±** / **VOL±** | brightness / volume, 16 steps | repeats |
+
+- **The menu** has the current app's settings first, then `SYSTEM`: time, date,
+  UTC offset, network time (`NTP`), `LOGOUT ALL`, `CODE NEW`. It closes after
+  30 s without a press
+- **An alarm** takes over the screen: any tap snoozes, holding C stops it
+- **Notifications** stay until C dismisses them
+- **A login question** (`LOGIN? laptop`): hold C to accept, tap D to decline.
+  It goes away by itself after 2 minutes
+- After 5 minutes without a press, the board goes back to the clock
+
+The Network app has four screens (C for the next one): an overview, Wi-Fi
+details, the server connection, and the login code. Green means connected, amber
+working on it, red failed.
+
+## Development
+
+```sh
+cargo run -p magicbar-simulator     # the apps in a window, keys as buttons
+just check                          # everything CI checks: format, clippy, docs, tests, firmware, deny
+just size                           # flash and RAM the firmware uses
+```
+
+The simulator maps **A B C D** to the buttons, **S** to SLEEP, **↑ ↓** to
+brightness, **+ −** to volume, **N** to a test notification and **W** to the next
+fake Wi-Fi state. Escape quits.
+
+| Crate | What |
+|---|---|
+| `core/` | everything above the hardware: apps, menu, input, drawing, settings, time zones. `no_std`, tested on the host |
+| `protocol/` | the messages, for USB and the encrypted server link. `no_std` |
+| `firmware/` | the board: display, buttons, sound, USB, Wi-Fi, flash, server connection. Its own workspace |
+| `simulator/` | runs `core` in a window |
+| `cli/` | the `magicbar` command |
+| `server/` | `magicbar-server` |
+
+Without a debug probe, the log is the main tool: `magicbar usb logs`, or live on
+the USB serial port (`screen /dev/cu.usbmodem* 115200`, quit with `Ctrl-A K`).
+
+## Licence
+
+MIT. Third-party parts (the Wi-Fi chip's firmware, the display driver): see
+[`THIRD_PARTY.md`](THIRD_PARTY.md).

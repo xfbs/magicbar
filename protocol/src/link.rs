@@ -337,7 +337,7 @@ pub enum LoginResult {
     },
     /// No device has that code.
     WrongCode,
-    /// Too many wrong codes for this device lately: try again in a minute.
+    /// Too many failed logins from this address lately: try again in a minute.
     TooManyTries,
     /// The device isn't connected, so nobody can confirm.
     Offline,

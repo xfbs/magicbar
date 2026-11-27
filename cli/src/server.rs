@@ -198,7 +198,7 @@ pub fn login_with_code(
     let device = match remote.login(code, &label)? {
         LoginResult::Accepted { device } => device,
         LoginResult::WrongCode => bail!("no device on {server} has that code"),
-        LoginResult::TooManyTries => bail!("too many wrong codes for that device: wait a minute"),
+        LoginResult::TooManyTries => bail!("too many failed logins from here: wait a minute"),
         LoginResult::Offline => bail!("that device isn't connected to the server right now"),
         LoginResult::Declined => bail!("declined on the device"),
         LoginResult::NoAnswer => bail!("nobody answered on the device in time"),

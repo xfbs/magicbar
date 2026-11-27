@@ -9,12 +9,14 @@
 //!   - over USB: `magicbar usb login` hands the CLI's key to the device, and the device
 //!     tells the server ([`FromDevice::AddLogin`])
 //!   - with the device's **login code** (`magicbar login desk 7Q2K-M9XD-4H6P`): the
-//!     server checks it (wrong codes: 5 a minute per device, 10 a minute per address),
-//!     then the device asks whoever is there (hold C to accept)
+//!     server checks it (10 failed logins a minute per IPv4 address or IPv6 /64), then
+//!     the device asks whoever is there (hold C to accept)
 //!
 //!   Kept in `logins.json`; unused for 30 days, they expire
 //! - **Login codes**: 4 characters to find the device, 8 secret. Made by the server
-//!   when a device has none (or asks for a new one); only an Argon2 hash is kept
+//!   when a device has none (or asks for a new one). Only a keyed hash is kept
+//!   (BLAKE2b, with a key derived from the server's secret): `codes.json` alone isn't
+//!   enough to work codes out. A device not seen for 90 days loses its code
 //!
 //! Files in the data directory: `server.key` (secret, made on first start),
 //! `logins.json`, `codes.json`.
@@ -29,8 +31,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use argon2::Argon2;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use blake2::Blake2bMac512;
+use blake2::digest::{KeyInit, Mac};
 use magicbar_protocol::link::{
     self, CODE_ALPHABET, CliToServer, FromDevice, Hello, LoginInfo, LoginResult, Refusal, Role,
     ServerToCli, ToDevice, Welcome,
@@ -40,7 +42,7 @@ use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, interval, sleep_until, timeout};
 
 /// How often the server pings a device.
@@ -53,14 +55,12 @@ pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 pub const LOGIN_EXPIRY: Duration = Duration::from_secs(30 * 24 * 3600);
 /// How long someone has to answer a login on the device (the device gives up at 120 s).
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(125);
-/// Wrong login codes allowed per device per minute.
-pub const CODE_TRIES_PER_MINUTE: usize = 5;
-/// Failed logins (any reason) allowed per address per minute.
+/// Failed logins (any reason) allowed per address per minute (IPv6: per /64).
 pub const LOGIN_TRIES_PER_IP_PER_MINUTE: usize = 10;
 /// A CLI connection with nothing to say for this long is closed.
 pub const CLI_IDLE: Duration = Duration::from_secs(300);
-/// Argon2 hashes computed at once (each takes ~19 MB and tens of ms of CPU).
-const HASHING_AT_ONCE: usize = 4;
+/// A device not seen for this long loses its login code.
+pub const DEVICE_EXPIRY: Duration = Duration::from_secs(90 * 24 * 3600);
 /// `logins.json` is rewritten for a login's "last used" at most this often (seconds),
 /// or when it's used from a new address.
 const LAST_USED_SAVE_EVERY: u64 = 600;
@@ -97,12 +97,10 @@ pub struct Server {
     devices: Mutex<HashMap<Key, DeviceHandle>>,
     logins: Mutex<Logins>,
     codes: Mutex<Codes>,
-    /// Recent wrong login codes, per device.
-    wrong_codes: Mutex<HashMap<Key, Vec<Instant>>>,
-    /// Recent failed logins, per address.
+    /// Recent failed logins, per address (IPv6: per /64, see [`ip_bucket`]).
     failed_by_ip: Mutex<HashMap<IpAddr, Vec<Instant>>>,
-    /// Limits how many Argon2 hashes run at once.
-    hashing: Semaphore,
+    /// Key for hashing login codes, derived from `secret`.
+    code_key: [u8; 64],
     /// How long a CLI waits for a device's answer ([`ANSWER_TIMEOUT`]).
     answer_timeout: Duration,
 }
@@ -123,9 +121,8 @@ impl Server {
             devices: Mutex::default(),
             logins: Mutex::new(logins),
             codes: Mutex::new(codes),
-            wrong_codes: Mutex::default(),
             failed_by_ip: Mutex::default(),
-            hashing: Semaphore::new(HASHING_AT_ONCE),
+            code_key: derive_code_key(&secret),
             answer_timeout: ANSWER_TIMEOUT,
         })
     }
@@ -149,6 +146,19 @@ impl Server {
 
     /// Accept connections forever.
     pub async fn serve(self: Arc<Self>, listener: TcpListener) -> Result<()> {
+        // Once a day (and now), forget devices gone for good.
+        let pruner = self.clone();
+        tokio::spawn(async move {
+            let mut daily = interval(Duration::from_secs(24 * 3600));
+            loop {
+                daily.tick().await;
+                match pruner.prune(now()) {
+                    Ok(0) => {}
+                    Ok(n) => log(&format!("forgot {n} device(s) not seen for 90 days")),
+                    Err(e) => log(&format!("pruning: {e:#}")),
+                }
+            }
+        });
         loop {
             let (stream, addr) = listener.accept().await?;
             let server = self.clone();
@@ -237,16 +247,22 @@ impl Server {
                                 logins.save(&self.data.join("logins.json"))?;
                             }
                             FromDevice::Ready { has_code } => {
-                                let known = self.codes.lock().unwrap().has(&device);
+                                let known = {
+                                    let mut codes = self.codes.lock().unwrap();
+                                    if codes.seen(&device, now()) {
+                                        codes.save(&self.data.join("codes.json"))?;
+                                    }
+                                    codes.has(&device)
+                                };
                                 if !has_code || !known {
-                                    let code = self.new_code(&device).await?;
+                                    let code = self.new_code(&device)?;
                                     let n = link::seal(&mut link, &ToDevice::SetCode { code }, &mut buf).map_err(link_err)?;
                                     write_frame(&mut wr, &buf[..n]).await?;
                                 }
                             }
                             FromDevice::NewCode => {
                                 log(&format!("device {fp}: new login code"));
-                                let code = self.new_code(&device).await?;
+                                let code = self.new_code(&device)?;
                                 let n = link::seal(&mut link, &ToDevice::SetCode { code }, &mut buf).map_err(link_err)?;
                                 write_frame(&mut wr, &buf[..n]).await?;
                             }
@@ -415,37 +431,37 @@ impl Server {
 
 impl Server {
     /// Make a new login code for `device`, keep its hash, and return it formatted.
-    async fn new_code(&self, device: &Key) -> Result<link::Code> {
-        loop {
+    fn new_code(&self, device: &Key) -> Result<link::Code> {
+        let mut codes = self.codes.lock().unwrap();
+        let chars = loop {
             let chars = random_code()?;
-            let id = chars[..4].to_string();
-            if self.codes.lock().unwrap().id_taken(&id, device) {
-                continue; // the first 4 must find exactly one device
+            if !codes.id_taken(&chars[..4], device) {
+                break chars; // the first 4 must find exactly one device
             }
-            let hash = {
-                let _permit = self.hashing.acquire().await?;
-                let chars = chars.clone();
-                tokio::task::spawn_blocking(move || {
-                    let salt = SaltString::generate(&mut OsRng);
-                    Argon2::default()
-                        .hash_password(chars.as_bytes(), &salt)
-                        .map(|h| h.to_string())
-                        .map_err(|e| anyhow!("hashing: {e}"))
-                })
-                .await??
-            };
-            let mut codes = self.codes.lock().unwrap();
-            if codes.id_taken(&id, device) {
-                continue; // taken meanwhile (very unlikely)
-            }
-            codes.by_device.insert(hex(device), CodeRecord { id, hash });
+        };
+        let mac = Hex(&code_mac(&self.code_key, device, &chars)).to_string();
+        let record = CodeRecord { id: chars[..4].to_string(), mac, last_seen: now() };
+        codes.by_device.insert(hex(device), record);
+        codes.save(&self.data.join("codes.json"))?;
+        Ok(link::format_code(&chars))
+    }
+
+    /// Forget the codes of devices not seen for [`DEVICE_EXPIRY`] (at `now`, Unix
+    /// seconds). Returns how many.
+    pub fn prune(&self, now: u64) -> Result<usize> {
+        let mut codes = self.codes.lock().unwrap();
+        let before = codes.by_device.len();
+        codes.by_device.retain(|_, c| now.saturating_sub(c.last_seen) < DEVICE_EXPIRY.as_secs());
+        let gone = before - codes.by_device.len();
+        if gone > 0 {
             codes.save(&self.data.join("codes.json"))?;
-            return Ok(link::format_code(&chars));
         }
+        Ok(gone)
     }
 
     /// Whether `ip` has failed to log in too often lately.
     fn ip_blocked(&self, ip: IpAddr) -> bool {
+        let ip = ip_bucket(ip);
         let mut failed = self.failed_by_ip.lock().unwrap();
         let recent = failed.entry(ip).or_default();
         recent.retain(|t| t.elapsed() < Duration::from_secs(60));
@@ -457,7 +473,7 @@ impl Server {
     }
 
     fn failed(&self, ip: IpAddr) {
-        self.failed_by_ip.lock().unwrap().entry(ip).or_default().push(Instant::now());
+        self.failed_by_ip.lock().unwrap().entry(ip_bucket(ip)).or_default().push(Instant::now());
     }
 
     /// A login with a code: check it, ask on the device, remember the login if yes.
@@ -475,26 +491,8 @@ impl Server {
             return LoginResult::WrongCode;
         };
 
-        // Too many wrong codes for this device lately: don't even check.
-        {
-            let mut wrong = self.wrong_codes.lock().unwrap();
-            let recent = wrong.entry(device).or_default();
-            recent.retain(|t| t.elapsed() < Duration::from_secs(60));
-            if recent.len() >= CODE_TRIES_PER_MINUTE {
-                return LoginResult::TooManyTries;
-            }
-        }
-        let right = match self.hashing.acquire().await {
-            Ok(_permit) => tokio::task::spawn_blocking(move || {
-                PasswordHash::new(&hash)
-                    .is_ok_and(|h| Argon2::default().verify_password(code.as_bytes(), &h).is_ok())
-            })
-            .await
-            .unwrap_or(false),
-            Err(_) => false,
-        };
+        let right = code_mac_matches(&self.code_key, &device, &code, &hash);
         if !right {
-            self.wrong_codes.lock().unwrap().entry(device).or_default().push(Instant::now());
             self.failed(addr.ip());
             log(&format!("{addr}: wrong login code for device {}", fingerprint(&device)));
             return LoginResult::WrongCode;
@@ -540,13 +538,60 @@ fn random_code() -> Result<String> {
     Ok(bytes.iter().map(|b| char::from(CODE_ALPHABET[usize::from(b & 31)])).collect())
 }
 
-/// A device's login code, as kept: how to find it, and its hash.
+/// The key for hashing login codes: from the server's secret, for this use only.
+fn derive_code_key(secret: &Key) -> [u8; 64] {
+    let mut mac = <Blake2bMac512 as KeyInit>::new_from_slice(secret).expect("32-byte key fits");
+    mac.update(b"magicbar login codes 1");
+    mac.finalize().into_bytes().into()
+}
+
+/// A login code's keyed hash. The device's key goes in too, so the same code for two
+/// devices hashes differently.
+fn code_mac(key: &[u8; 64], device: &Key, chars: &str) -> [u8; 64] {
+    let mut mac = <Blake2bMac512 as KeyInit>::new_from_slice(key).expect("64-byte key fits");
+    mac.update(device);
+    mac.update(chars.as_bytes());
+    mac.finalize().into_bytes().into()
+}
+
+/// Whether `chars` is the code whose hash is `expected` (hex), in constant time.
+fn code_mac_matches(key: &[u8; 64], device: &Key, chars: &str, expected: &str) -> bool {
+    let Some(expected) = (0..64)
+        .map(|i| expected.get(2 * i..2 * i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+        .collect::<Option<Vec<u8>>>()
+    else {
+        return false;
+    };
+    let mut mac = <Blake2bMac512 as KeyInit>::new_from_slice(key).expect("64-byte key fits");
+    mac.update(device);
+    mac.update(chars.as_bytes());
+    mac.verify_slice(&expected).is_ok()
+}
+
+/// Rate limits apply per IPv4 address, and per /64 for IPv6 (one machine usually has
+/// a whole /64 to pick addresses from).
+fn ip_bucket(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6((u128::from(v6) & !((1u128 << 64) - 1)).into()),
+        },
+        v4 => v4,
+    }
+}
+
+/// A device's login code, as kept: how to find it, and its keyed hash.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeRecord {
     /// The first 4 characters (not secret).
     pub id: String,
-    /// Argon2 hash of all 12 characters.
-    pub hash: String,
+    /// Keyed BLAKE2b of the device's key and all 12 characters, hex. Empty (e.g. from
+    /// an older server): no usable code, a new one is made.
+    #[serde(default)]
+    pub mac: String,
+    /// When the device last connected (Unix seconds).
+    #[serde(default)]
+    pub last_seen: u64,
 }
 
 /// Login codes by device (public key, hex).
@@ -574,8 +619,20 @@ impl Codes {
         Ok(())
     }
 
+    /// Whether `device` has a usable code.
     fn has(&self, device: &Key) -> bool {
-        self.by_device.contains_key(&hex(device))
+        self.by_device.get(&hex(device)).is_some_and(|c| !c.mac.is_empty())
+    }
+
+    /// Note that `device` is connected now.
+    fn seen(&mut self, device: &Key, now: u64) -> bool {
+        match self.by_device.get_mut(&hex(device)) {
+            Some(c) => {
+                c.last_seen = now;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Whether another device's code starts with `id`.
@@ -587,7 +644,7 @@ impl Codes {
     /// The device whose code starts with `id`, and the code's hash.
     fn find(&self, id: &str) -> Option<(Key, String)> {
         let (device, record) = self.by_device.iter().find(|(_, r)| r.id == id)?;
-        Some((key_from_hex(device)?, record.hash.clone()))
+        Some((key_from_hex(device)?, record.mac.clone()))
     }
 }
 
@@ -759,6 +816,52 @@ mod tests {
         assert!(logins.allowed(&device, &cli, 2000 + LOGIN_EXPIRY.as_secs() - 1));
         assert!(!logins.allowed(&device, &cli, 2000 + LOGIN_EXPIRY.as_secs()), "expired");
         assert!(logins.devices[&hex(&device)].is_empty(), "and removed");
+    }
+
+    #[test]
+    fn ipv6_limits_per_64() {
+        let a: IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:bbbb::9".parse().unwrap();
+        let other: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert_eq!(ip_bucket(a), ip_bucket(b), "same /64");
+        assert_ne!(ip_bucket(a), ip_bucket(other));
+        let v4: IpAddr = "203.0.113.7".parse().unwrap();
+        assert_eq!(ip_bucket(v4), v4);
+        let mapped: IpAddr = "::ffff:203.0.113.7".parse().unwrap();
+        assert_eq!(ip_bucket(mapped), v4, "IPv4 written as IPv6");
+    }
+
+    #[test]
+    fn code_hashes_need_the_server_key() {
+        let (device, other_device) = ([1u8; 32], [2u8; 32]);
+        let key = derive_code_key(&[7u8; 32]);
+        let mac = Hex(&code_mac(&key, &device, "7Q2KM9XD4H6P")).to_string();
+        assert!(code_mac_matches(&key, &device, "7Q2KM9XD4H6P", &mac));
+        assert!(!code_mac_matches(&key, &device, "7Q2KM9XD4H6Q", &mac), "another code");
+        assert!(!code_mac_matches(&key, &other_device, "7Q2KM9XD4H6P", &mac), "another device");
+        let other_server = derive_code_key(&[8u8; 32]);
+        assert!(!code_mac_matches(&other_server, &device, "7Q2KM9XD4H6P", &mac));
+        assert!(!code_mac_matches(&key, &device, "7Q2KM9XD4H6P", "nonsense"));
+    }
+
+    #[test]
+    fn devices_gone_for_90_days_lose_their_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::open(dir.path()).unwrap();
+        let (old, recent) = ([1u8; 32], [2u8; 32]);
+        server.new_code(&old).unwrap();
+        server.new_code(&recent).unwrap();
+        let start = now();
+        server.codes.lock().unwrap().seen(&old, start);
+        server.codes.lock().unwrap().seen(&recent, start + 80 * 24 * 3600);
+        assert_eq!(server.prune(start + DEVICE_EXPIRY.as_secs() - 1).unwrap(), 0);
+        assert_eq!(server.prune(start + DEVICE_EXPIRY.as_secs()).unwrap(), 1);
+        let codes = server.codes.lock().unwrap();
+        assert!(!codes.has(&old) && codes.has(&recent));
+        drop(codes);
+        // And saved that way.
+        let saved = Codes::load(&dir.path().join("codes.json")).unwrap();
+        assert_eq!(saved.by_device.len(), 1);
     }
 
     #[test]

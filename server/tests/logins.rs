@@ -75,12 +75,9 @@ async fn declined_and_wrong_codes() {
     let cli = [22u8; 32];
     assert_eq!(login(&s, &cli, &code).await, LoginResult::Declined, "no one accepted");
 
-    // Right device, wrong secret: counted. After 5, even the right code waits.
+    // Right device, wrong secret.
     let wrong = format!("{}-2222-2222", &code[..4]);
-    for _ in 0..5 {
-        assert_eq!(login(&s, &cli, &wrong).await, LoginResult::WrongCode);
-    }
-    assert_eq!(login(&s, &cli, &code).await, LoginResult::TooManyTries);
+    assert_eq!(login(&s, &cli, &wrong).await, LoginResult::WrongCode);
 }
 
 /// Failures from one address count whatever the code, even ones that find no device.

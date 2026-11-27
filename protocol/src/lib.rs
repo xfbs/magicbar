@@ -25,7 +25,8 @@ pub mod link;
 /// - 4: Wi-Fi (`WifiStatus`, `WifiSet`, `WifiForget`, `WifiScan`, `WifiScanResult`)
 /// - 5: `Info::device_key`
 /// - 6: server link (`ServerSet`, `ServerStatus`, `AddLogin`; [`link`])
-pub const VERSION: u16 = 6;
+/// - 7: `WifiInfo::change` (a new network is tried before it's kept)
+pub const VERSION: u16 = 7;
 
 /// USB vendor ID the device uses (Raspberry Pi, as for pico-sdk devices).
 pub const USB_VID: u16 = 0x2e8a;
@@ -258,6 +259,28 @@ pub struct WifiInfo {
     pub ip: Option<[u8; 4]>,
     /// Signal strength in dBm while connected.
     pub rssi: Option<i16>,
+    /// What happened to the last change of network.
+    pub change: WifiChange,
+}
+
+/// What happened to the last change of network: a new one is tried first, and the
+/// old one kept if it doesn't work.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WifiChange {
+    /// None since the device started (or there was no network to go back to).
+    #[default]
+    None,
+    /// Trying this network.
+    Trying(Ssid),
+    /// This network works and is saved.
+    Kept(Ssid),
+    /// This network didn't work; back on the old one.
+    Rejected {
+        /// The network tried.
+        ssid: Ssid,
+        /// Why, e.g. `wrong password?`.
+        reason: heapless::String<24>,
+    },
 }
 
 /// Where Wi-Fi is.
@@ -474,6 +497,10 @@ mod tests {
             ssid: Ssid::try_from("x".repeat(32).as_str()).unwrap(),
             ip: Some([255; 4]),
             rssi: Some(i16::MIN),
+            change: WifiChange::Rejected {
+                ssid: Ssid::try_from("x".repeat(32).as_str()).unwrap(),
+                reason: heapless::String::try_from("x".repeat(24).as_str()).unwrap(),
+            },
         }));
         round_trip(Response::ScanResult {
             done: true,

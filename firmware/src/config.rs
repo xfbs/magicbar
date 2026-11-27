@@ -189,7 +189,21 @@ fn wifi_info(s: net::WifiStatus) -> WifiInfo {
         ssid: magicbar_protocol::Ssid::try_from(s.ssid.as_str()).unwrap_or_default(),
         ip: s.ip,
         rssi: s.rssi,
+        change: match wifi::change() {
+            net::WifiChange::None => magicbar_protocol::WifiChange::None,
+            net::WifiChange::Trying(ssid) => {
+                magicbar_protocol::WifiChange::Trying(wire_ssid(&ssid))
+            }
+            net::WifiChange::Kept(ssid) => magicbar_protocol::WifiChange::Kept(wire_ssid(&ssid)),
+            net::WifiChange::Rejected { ssid, reason } => {
+                magicbar_protocol::WifiChange::Rejected { ssid: wire_ssid(&ssid), reason }
+            }
+        },
     }
+}
+
+fn wire_ssid(ssid: &net::Ssid) -> magicbar_protocol::Ssid {
+    magicbar_protocol::Ssid::try_from(ssid.as_str()).unwrap_or_default()
 }
 
 fn to_wire(value: CoreValue) -> Value {

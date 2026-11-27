@@ -175,9 +175,156 @@ impl Backoff {
     }
 }
 
+/// A new network is tried for this long before going back to the old one.
+pub const WIFI_TRIAL_MS: u64 = 45_000;
+
+/// What happened to the last Wi-Fi change, for the CLI.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum WifiChange {
+    /// None since boot (or it was the first network: nothing to go back to).
+    #[default]
+    None,
+    /// Trying this network; the old one is kept until it works.
+    Trying(Ssid),
+    /// This network works and is saved.
+    Kept(Ssid),
+    /// This network didn't work (why); back on the old one.
+    Rejected {
+        /// The network tried.
+        ssid: Ssid,
+        /// What went wrong, e.g. `wrong password?`.
+        reason: Reason,
+    },
+}
+
+/// A new network on trial: it's only saved once the board has an address on it (and,
+/// if it was connected to its server before, has reached the server again). Otherwise
+/// the board goes back to `old` after [`WIFI_TRIAL_MS`]: a change made from afar can't
+/// strand it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WifiTrial {
+    /// The network being tried.
+    pub new: Credentials,
+    /// The one to go back to.
+    pub old: Credentials,
+    started_ms: u64,
+    needs_server: bool,
+    /// The last thing that went wrong, for the rejection.
+    trouble: Reason,
+}
+
+/// How a [`WifiTrial`] is going.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrialCheck {
+    /// Not decided yet.
+    Waiting,
+    /// It works: save it.
+    Works,
+    /// It doesn't: go back to the old network.
+    Failed(Reason),
+}
+
+impl WifiTrial {
+    /// Start trying `new` (at `now_ms`) instead of `old`; `server_connected`: whether
+    /// the board was connected to its server, so it must get back to it.
+    pub fn new(new: Credentials, old: Credentials, now_ms: u64, server_connected: bool) -> Self {
+        let trouble = Reason::try_from("no connection").unwrap_or_default();
+        Self { new, old, started_ms: now_ms, needs_server: server_connected, trouble }
+    }
+
+    /// Look at how things are going.
+    pub fn check(&mut self, now_ms: u64, wifi: &WifiStatus, server: &ServerState) -> TrialCheck {
+        if wifi.ssid == self.new.ssid {
+            match (&wifi.state, server) {
+                (WifiState::Retrying { reason }, _) => self.trouble = reason.clone(),
+                (WifiState::Connected, _) if wifi.ip.is_some() && !self.needs_server => {
+                    return TrialCheck::Works;
+                }
+                (WifiState::Connected, ServerState::Connected) if wifi.ip.is_some() => {
+                    return TrialCheck::Works;
+                }
+                (WifiState::Connected, ServerState::Retrying { .. }) if wifi.ip.is_some() => {
+                    self.trouble = Reason::try_from("server unreachable").unwrap_or_default();
+                }
+                (WifiState::Joined, _) => {
+                    self.trouble = Reason::try_from("no address (DHCP)").unwrap_or_default();
+                }
+                _ => {}
+            }
+        }
+        if now_ms.saturating_sub(self.started_ms) >= WIFI_TRIAL_MS {
+            return TrialCheck::Failed(self.trouble.clone());
+        }
+        TrialCheck::Waiting
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn net(ssid: &str) -> Credentials {
+        Credentials {
+            ssid: Ssid::try_from(ssid).unwrap(),
+            password: Password::try_from("secret123").unwrap(),
+        }
+    }
+
+    fn wifi(ssid: &str, state: WifiState, ip: bool) -> WifiStatus {
+        WifiStatus {
+            state,
+            ssid: Ssid::try_from(ssid).unwrap(),
+            ip: ip.then_some([10, 0, 0, 2]),
+            rssi: None,
+        }
+    }
+
+    #[test]
+    fn trial_keeps_a_network_that_works() {
+        let mut t = WifiTrial::new(net("new"), net("old"), 0, false);
+        let joining = wifi("new", WifiState::Connecting { attempt: 1 }, false);
+        assert_eq!(t.check(1000, &joining, &ServerState::Off), TrialCheck::Waiting);
+        let up = wifi("new", WifiState::Connected, true);
+        assert_eq!(t.check(5000, &up, &ServerState::Off), TrialCheck::Works);
+    }
+
+    #[test]
+    fn trial_gives_up_with_the_reason() {
+        let mut t = WifiTrial::new(net("new"), net("old"), 0, false);
+        let wrong = WifiState::Retrying { reason: Reason::try_from("wrong password?").unwrap() };
+        assert_eq!(
+            t.check(3000, &wifi("new", wrong, false), &ServerState::Off),
+            TrialCheck::Waiting
+        );
+        let retry = wifi("new", WifiState::Connecting { attempt: 2 }, false);
+        assert_eq!(
+            t.check(WIFI_TRIAL_MS, &retry, &ServerState::Off),
+            TrialCheck::Failed(Reason::try_from("wrong password?").unwrap())
+        );
+    }
+
+    #[test]
+    fn trial_needs_the_server_if_it_was_connected() {
+        let mut t = WifiTrial::new(net("new"), net("old"), 0, true);
+        let up = wifi("new", WifiState::Connected, true);
+        assert_eq!(t.check(5000, &up, &ServerState::Connecting), TrialCheck::Waiting);
+        let failed = ServerState::Retrying { reason: Reason::try_from("no answer").unwrap() };
+        assert_eq!(t.check(9000, &up, &failed), TrialCheck::Waiting);
+        assert_eq!(
+            t.check(WIFI_TRIAL_MS, &up, &failed),
+            TrialCheck::Failed(Reason::try_from("server unreachable").unwrap()),
+            "an address isn't enough: a change from afar mustn't strand the board"
+        );
+        let mut t = WifiTrial::new(net("new"), net("old"), 0, true);
+        assert_eq!(t.check(9000, &up, &ServerState::Connected), TrialCheck::Works);
+    }
+
+    #[test]
+    fn trial_ignores_the_old_network_still_showing() {
+        let mut t = WifiTrial::new(net("new"), net("old"), 0, false);
+        let old_up = wifi("old", WifiState::Connected, true);
+        assert_eq!(t.check(100, &old_up, &ServerState::Off), TrialCheck::Waiting);
+    }
 
     fn creds(ssid: &str, password: &str) -> Credentials {
         Credentials {

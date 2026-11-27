@@ -4,12 +4,15 @@ use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use magicbar_protocol::{Error, Network, Password, Request, Response, Ssid, WifiInfo, WifiState};
+use magicbar_protocol::{
+    Error, Network, Password, Request, Response, Ssid, WifiChange, WifiInfo, WifiState,
+};
 
 use crate::device::{Device, Target};
 
-/// How long `wifi set` waits for a connection before giving up waiting.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `wifi set` follows the device before giving up waiting (it tries a new
+/// network for 45 s before going back to the old one).
+const FOLLOW_TIMEOUT: Duration = Duration::from_secs(75);
 /// How long a scan may take.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -40,10 +43,14 @@ pub fn describe(info: &WifiInfo) -> String {
         WifiState::Retrying(why) => format!("couldn't join {ssid}: {why} (retrying)"),
         WifiState::Connected => {
             let ip = info.ip.map_or("?".into(), |[a, b, c, d]| format!("{a}.{b}.{c}.{d}"));
-            match info.rssi {
+            let mut line = match info.rssi {
                 Some(rssi) => format!("connected to {ssid}: {ip}, {rssi} dBm ({})", quality(rssi)),
                 None => format!("connected to {ssid}: {ip}"),
+            };
+            if let WifiChange::Rejected { ssid: tried, reason } = &info.change {
+                line += &format!(" (tried {tried}: {reason})");
             }
+            line
         }
     }
 }
@@ -67,10 +74,10 @@ pub fn set(target: &Target, ssid: &str, password: Option<String>) -> Result<()> 
             "password for {ssid} (empty for an open network): "
         ))?,
     };
-    connect(&mut device, ssid, &password)
+    connect(target, &mut device, ssid, &password)
 }
 
-fn connect(device: &mut Device, ssid: &str, password: &str) -> Result<()> {
+fn connect(target: &Target, device: &mut Device, ssid: &str, password: &str) -> Result<()> {
     let request = Request::WifiSet {
         ssid: Ssid::try_from(ssid)
             .map_err(|_| anyhow::anyhow!("network names are at most 32 bytes"))?,
@@ -84,33 +91,61 @@ fn connect(device: &mut Device, ssid: &str, password: &str) -> Result<()> {
         }
         other => bail!("unexpected answer: {other:?}"),
     }
-    println!("saved; joining {ssid}…");
+    println!("joining {ssid}…");
 
-    // Follow along until it's connected (or clearly isn't).
+    // Follow along until it's decided. With a network to go back to, the device tries
+    // the new one first and keeps it only if it works (`WifiInfo::change`).
     let start = Instant::now();
     let mut last = String::new();
+    let mut away = false;
     loop {
         std::thread::sleep(Duration::from_millis(500));
-        let info = fetch_status(device)?;
+        if start.elapsed() > FOLLOW_TIMEOUT {
+            bail!(
+                "not decided after {} s; `magicbar <device> wifi` shows how it's going",
+                FOLLOW_TIMEOUT.as_secs()
+            );
+        }
+        let info = match fetch_status(device) {
+            Ok(info) => info,
+            // Through the server: switching networks drops the device's link for a bit.
+            Err(_) if !device.is_usb() => {
+                if !away {
+                    println!("  (the device is switching networks; waiting for it to come back…)");
+                    away = true;
+                }
+                if let Ok(again) = target.open() {
+                    *device = again;
+                }
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        away = false;
         let line = describe(&info);
         if line != last {
             println!("  {line}");
             last = line;
         }
-        match info.state {
-            WifiState::Connected if info.ip.is_some() => return Ok(()),
-            WifiState::Retrying(why) if why.contains("password") => {
-                bail!(
+        match &info.change {
+            WifiChange::Trying(_) => {}
+            WifiChange::Kept(kept) if kept.as_str() == ssid => {
+                println!("{ssid} works: saved");
+                return Ok(());
+            }
+            WifiChange::Rejected { ssid: tried, reason } if tried.as_str() == ssid => {
+                bail!("{ssid} didn't work ({reason}); the device went back to {}", info.ssid)
+            }
+            // Nothing to go back to (the first network): it's saved and kept trying.
+            _ => match info.state {
+                WifiState::Connected if info.ip.is_some() && info.ssid.as_str() == ssid => {
+                    return Ok(());
+                }
+                WifiState::Retrying(why) if why.contains("password") => bail!(
                     "the password seems wrong; the device keeps retrying. Run `magicbar <device> wifi set {ssid}` again to fix it"
-                )
-            }
-            _ if start.elapsed() > CONNECT_TIMEOUT => {
-                bail!(
-                    "not connected after {} s; the device keeps trying (`magicbar <device> wifi` shows how it's doing)",
-                    CONNECT_TIMEOUT.as_secs()
-                )
-            }
-            _ => {}
+                ),
+                _ => {}
+            },
         }
     }
 }
@@ -210,7 +245,7 @@ pub fn setup(target: &Target) -> Result<()> {
     } else {
         String::new()
     };
-    connect(&mut device, &ssid, &password)?;
+    connect(target, &mut device, &ssid, &password)?;
 
     println!("\n2. Clock");
     set_time(&mut device)
@@ -250,7 +285,13 @@ mod tests {
     use super::*;
 
     fn info(state: WifiState, rssi: Option<i16>) -> WifiInfo {
-        WifiInfo { state, ssid: Ssid::try_from("home").unwrap(), ip: Some([192, 168, 1, 23]), rssi }
+        WifiInfo {
+            state,
+            ssid: Ssid::try_from("home").unwrap(),
+            ip: Some([192, 168, 1, 23]),
+            rssi,
+            change: WifiChange::None,
+        }
     }
 
     #[test]

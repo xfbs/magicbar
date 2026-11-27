@@ -23,7 +23,7 @@ use embassy_rp::usb::{self as rp_usb, Driver};
 use embassy_time::{Duration, Instant, Ticker};
 use galactic_unicorn::pico_synth::{AdsrPhase, Waveform};
 use galactic_unicorn::{AudioInterruptHandler, GalacticUnicorn, HEIGHT, WIDTH};
-use log::info;
+use log::{info, warn};
 use magicbar_core::Rgb888;
 use magicbar_core::app::Manager;
 use magicbar_core::apps::{
@@ -35,7 +35,7 @@ use magicbar_core::input::{Button, Buttons};
 use magicbar_core::menu::SystemAction;
 use magicbar_core::net::ServerConfig;
 use magicbar_core::net::ServerState;
-use magicbar_core::net::{Credentials, Password, Ssid};
+use magicbar_core::net::{Credentials, Password, Ssid, TrialCheck, WifiChange, WifiTrial};
 use magicbar_core::persist::{
     CODE_KEY, DEVICE_KEY, SERVER_KEY, Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY,
 };
@@ -133,6 +133,16 @@ fn set_clock_from_build_time<const N: usize>(manager: &mut Manager<'_, N>) {
         Err(_) => clock.set_utc_offset_min(BUILD_UTC_OFFSET_MIN.parse().unwrap_or(0)),
     }
     info!("clock set to build time, zone {:?}", clock.zone().text());
+}
+
+/// Save the Wi-Fi network to flash (an empty name: none).
+async fn save_wifi<F>(store: &mut Store<F>, creds: &Credentials)
+where
+    F: embedded_storage_async::nor_flash::NorFlash,
+{
+    if let Err(e) = store.save(WIFI_KEY, Stored::Wifi(creds.clone())).await {
+        info!("saving the wifi network failed: {e:?}");
+    }
 }
 
 /// The device's secret key: loaded from flash, or made from the hardware random
@@ -244,9 +254,13 @@ async fn main(spawner: Spawner) {
         let _ = server::COMMANDS.try_send(server::Command::Configure(Some(config)));
     }
     let _ = server::SECRET.init(device_secret);
+    // The saved network, and a new one on trial (kept only once it works).
+    let mut saved_wifi: Option<Credentials> = None;
+    let mut wifi_trial: Option<WifiTrial> = None;
     match store.get(WIFI_KEY).await {
         Ok(Some(Stored::Wifi(creds))) if !creds.ssid.is_empty() => {
             info!("wifi network: {:?}", creds.ssid.as_str());
+            saved_wifi = Some(creds.clone());
             let _ = wifi::COMMANDS.try_send(wifi::Command::Connect(creds));
         }
         _ => info!("no wifi network set (magicbar wifi set …)"),
@@ -275,6 +289,31 @@ async fn main(spawner: Spawner) {
         let mut save_time_now = false;
         manager.set_wifi(wifi::status());
         manager.set_server(server::status());
+        // A new network on trial: keep it once it works, else go back.
+        if let Some(trial) = &mut wifi_trial {
+            match trial.check(now_ms, &wifi::status(), &server::status().state) {
+                TrialCheck::Waiting => {}
+                TrialCheck::Works => {
+                    info!("wifi {:?} works: saved", trial.new.ssid.as_str());
+                    save_wifi(&mut store, &trial.new).await;
+                    wifi::set_change(WifiChange::Kept(trial.new.ssid.clone()));
+                    saved_wifi = Some(trial.new.clone());
+                    wifi_trial = None;
+                }
+                TrialCheck::Failed(reason) => {
+                    warn!(
+                        "wifi {:?} didn't work ({}): back to {:?}",
+                        trial.new.ssid.as_str(),
+                        reason.as_str(),
+                        trial.old.ssid.as_str()
+                    );
+                    wifi::set_change(WifiChange::Rejected { ssid: trial.new.ssid.clone(), reason });
+                    manager.notify("NEW WIFI FAILED", Rgb888::new(255, 60, 40));
+                    let _ = wifi::COMMANDS.try_send(wifi::Command::Connect(trial.old.clone()));
+                    wifi_trial = None;
+                }
+            }
+        }
         // From the server: a new login code (keep it), or a login to ask about.
         if let Ok(event) = server::EVENTS.try_receive() {
             match event {
@@ -362,18 +401,40 @@ async fn main(spawner: Spawner) {
                 After::AddLogin(cli_key, name) => {
                     server::COMMANDS.send(server::Command::AddLogin { cli_key, name }).await;
                 }
-                After::Wifi(creds) => {
-                    let forgotten = Credentials { ssid: Ssid::new(), password: Password::new() };
-                    if let Err(e) =
-                        store.save(WIFI_KEY, Stored::Wifi(creds.clone().unwrap_or(forgotten))).await
-                    {
-                        info!("saving the wifi network failed: {e:?}");
+                After::Wifi(Some(creds)) => {
+                    // Go back to what worked before, not to a network still on trial.
+                    let old = wifi_trial.take().map(|t| t.old).or(saved_wifi.clone());
+                    match old {
+                        Some(old) if old != creds => {
+                            info!(
+                                "trying wifi {:?}; {:?} kept until it works",
+                                creds.ssid.as_str(),
+                                old.ssid.as_str()
+                            );
+                            let server_up = server::status().state == ServerState::Connected;
+                            wifi::set_change(WifiChange::Trying(creds.ssid.clone()));
+                            wifi_trial =
+                                Some(WifiTrial::new(creds.clone(), old, now_ms, server_up));
+                        }
+                        // The first network (nothing to go back to), or the same again.
+                        _ => {
+                            save_wifi(&mut store, &creds).await;
+                            saved_wifi = Some(creds.clone());
+                            wifi::set_change(WifiChange::None);
+                        }
                     }
-                    let command = match creds {
-                        Some(c) => wifi::Command::Connect(c),
-                        None => wifi::Command::Forget,
-                    };
-                    wifi::COMMANDS.send(command).await;
+                    wifi::COMMANDS.send(wifi::Command::Connect(creds)).await;
+                }
+                After::Wifi(None) => {
+                    wifi_trial = None;
+                    saved_wifi = None;
+                    wifi::set_change(WifiChange::None);
+                    save_wifi(
+                        &mut store,
+                        &Credentials { ssid: Ssid::new(), password: Password::new() },
+                    )
+                    .await;
+                    wifi::COMMANDS.send(wifi::Command::Forget).await;
                 }
                 After::SaveTime => save_time_now = true,
                 After::Reboot => restart = Some((After::Reboot, now_ms + 200)),

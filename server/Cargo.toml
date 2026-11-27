@@ -8,7 +8,6 @@ description = "The magicbar server: device connections, logins, forwarding"
 
 [dependencies]
 anyhow = "1"
-argon2 = { version = "0.5", features = ["rand", "std"] }
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.3"
 heapless = "0.9"
@@ -19,6 +18,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 tempfile = { version = "3", optional = true }
+blake2 = "0.10"
 
 [features]
 # Helpers for tests: a server on a random port, link clients, a fake device.

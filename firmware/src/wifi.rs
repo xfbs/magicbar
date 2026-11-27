@@ -31,7 +31,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
-use magicbar_core::net::{Backoff, Credentials, Reason, Ssid, WifiState, WifiStatus};
+use magicbar_core::net::{Backoff, Credentials, Reason, Ssid, WifiChange, WifiState, WifiStatus};
 use static_cell::StaticCell;
 
 use crate::Irqs;
@@ -69,6 +69,20 @@ static STATUS: Mutex<CriticalSectionRawMutex, RefCell<WifiStatus>> =
         ip: None,
         rssi: None,
     }));
+
+static CHANGE: Mutex<CriticalSectionRawMutex, RefCell<WifiChange>> =
+    Mutex::new(RefCell::new(WifiChange::None));
+
+/// What happened to the last change of network (the main loop decides, see
+/// `magicbar_core::net::WifiTrial`).
+pub fn change() -> WifiChange {
+    CHANGE.lock(|c| c.borrow().clone())
+}
+
+/// Record what happened to the last change of network.
+pub fn set_change(change: WifiChange) {
+    CHANGE.lock(|c| *c.borrow_mut() = change);
+}
 
 /// How Wi-Fi is doing.
 pub fn status() -> WifiStatus {

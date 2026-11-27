@@ -3,13 +3,20 @@
 //! Cells are coloured by age, so new growth stands out from stable shapes. When the
 //! board dies out, settles into a short loop, or has run a while, it starts over
 //! from a random pattern. C starts over at once.
+//!
+//! Each generation crossfades into the next: newborn cells fade in, dying ones fade
+//! out, ageing ones change colour gradually, eased so it settles; then the board
+//! holds still for a moment before the next step. Starting over crossfades too.
 
 use crate::app::{App, Ctx};
+use crate::effects;
 use crate::input::{Button, Event, Press};
 use crate::{Framebuffer, HEIGHT, Rgb888, WIDTH};
 
 /// Time per generation.
-const STEP_MS: u64 = 150;
+const STEP_MS: u64 = 250;
+/// How much of each step the crossfade takes; the rest, the board holds still.
+const FADE_MS: u64 = 250;
 /// Start over after this many generations even if things are still moving.
 const MAX_GENERATIONS: u32 = 600;
 /// Share of cells alive in a fresh pattern, out of 256.
@@ -21,6 +28,8 @@ type Cells = [[u8; WIDTH]; HEIGHT];
 /// The Life app.
 pub struct Life {
     cells: Cells,
+    /// The board before the last step, fading into `cells`.
+    before: Cells,
     generation: u32,
     last_step_ms: u64,
     /// Fingerprints of the last two generations, to notice loops of period 1 and 2.
@@ -33,6 +42,7 @@ impl Life {
     pub fn new(seed: u32) -> Self {
         let mut life = Self {
             cells: [[0; WIDTH]; HEIGHT],
+            before: [[0; WIDTH]; HEIGHT],
             generation: 0,
             last_step_ms: 0,
             recent: [0; 2],
@@ -64,6 +74,7 @@ impl Life {
 
     fn step(&mut self) {
         let old = self.cells;
+        self.before = old;
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
                 let mut neighbours = 0;
@@ -121,12 +132,17 @@ impl App for Life {
     }
 
     fn shown(&mut self, ctx: &Ctx) {
+        // Start still: nothing to fade from.
         self.last_step_ms = ctx.now_ms;
+        self.before = self.cells;
     }
 
-    fn handle(&mut self, event: Event, _ctx: &Ctx) {
+    fn handle(&mut self, event: Event, ctx: &Ctx) {
         if event == (Event { button: Button::C, press: Press::Short }) {
+            // Crossfade from this board to a new one.
+            self.before = self.cells;
             self.reseed();
+            self.last_step_ms = ctx.now_ms;
         }
     }
 
@@ -136,9 +152,13 @@ impl App for Life {
             self.last_step_ms = ctx.now_ms;
             self.step();
         }
+        // How far into this step: 0 shows the board before it, 256 the new one.
+        let into = ctx.now_ms.saturating_sub(self.last_step_ms).min(FADE_MS);
+        let progress = effects::ease((into * 256 / FADE_MS) as u16);
         for (y, row) in self.cells.iter().enumerate() {
             for (x, &age) in row.iter().enumerate() {
-                fb.set(x, y, color(age));
+                let from = color(self.before[y][x]);
+                fb.set(x, y, effects::mix(from, color(age), progress));
             }
         }
     }
@@ -204,6 +224,60 @@ mod tests {
         assert_eq!(life.generation, 1);
         life.step();
         assert_eq!(life.generation, 0, "reseeded");
+    }
+
+    fn draw(life: &mut Life, now: u64) -> Framebuffer {
+        static CLOCK: crate::time::WallClock = crate::time::WallClock::new();
+        let mut fb = Framebuffer::new();
+        life.render(&Ctx::new(now, &CLOCK), &mut fb);
+        fb
+    }
+
+    #[test]
+    fn generations_crossfade() {
+        use embedded_graphics::pixelcolor::RgbColor;
+        let mut life = empty();
+        life.cells[5][10..13].fill(1); // a blinker: horizontal, then vertical
+        life.before = life.cells;
+        life.last_step_ms = 1000;
+
+        // The step happens, but the frame still shows the board before it…
+        let start = draw(&mut life, 1000 + STEP_MS);
+        assert_eq!(start.pixel(10, 5), color(1), "dying cell still lit");
+        assert_eq!(start.pixel(11, 4), Rgb888::new(0, 0, 0), "newborn not yet");
+        assert_eq!(start.pixel(11, 5), color(1), "surviving cell as it was");
+
+        // …half way through the fade, the dying cell is half gone and the newborn
+        // half there (the easing is symmetric)…
+        let half = draw(&mut life, 1000 + STEP_MS + FADE_MS / 2);
+        let (dying, born) = (half.pixel(10, 5).g(), half.pixel(11, 4).g());
+        assert!(dying.abs_diff(color(1).g() / 2) <= 2, "dying: {dying}");
+        assert!(born.abs_diff(color(1).g() / 2) <= 2, "born: {born}");
+        // …and the survivor, now two generations old, changes colour gradually.
+        let ageing = half.pixel(11, 5);
+        assert!(ageing != color(1) && ageing != color(2), "{ageing:?}");
+
+        // …gently at first…
+        let early = draw(&mut life, 1000 + STEP_MS + FADE_MS / 8);
+        assert!(early.pixel(11, 4).g() < color(1).g() / 8, "eased in");
+
+        // After the fade: the new board, exactly, held still until the next step.
+        let settled = draw(&mut life, 1000 + STEP_MS + FADE_MS);
+        assert_eq!(settled.pixel(10, 5), Rgb888::new(0, 0, 0));
+        assert_eq!(settled.pixel(11, 4), color(1));
+        assert_eq!(draw(&mut life, 1000 + 2 * STEP_MS - 1), settled, "holding still");
+    }
+
+    #[test]
+    fn starting_over_crossfades_too() {
+        let mut life = Life::new(7);
+        let mut ctx_clock = crate::time::WallClock::new();
+        ctx_clock.set(0, 0);
+        life.shown(&Ctx::new(500, &ctx_clock));
+        let before = draw(&mut life, 500);
+        life.handle(Event { button: Button::C, press: Press::Short }, &Ctx::new(600, &ctx_clock));
+        assert_eq!(draw(&mut life, 600), before, "the old board first…");
+        assert_ne!(draw(&mut life, 600 + STEP_MS), before, "…then the new one");
     }
 
     #[test]

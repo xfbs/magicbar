@@ -207,6 +207,13 @@ impl Menu {
         self.edit.is_some()
     }
 
+    /// Where the menu is (page, line, editing or not): when this changes, the
+    /// screen shows something else.
+    pub fn view(&self) -> u32 {
+        let page = u32::from(self.page == Page::System);
+        (page << 31) | ((self.cursor as u32) << 1) | u32::from(self.edit.is_some())
+    }
+
     fn len(&self, src: &Sources) -> usize {
         match self.page {
             Page::Main => src.app_len() + 1,

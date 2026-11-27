@@ -35,6 +35,7 @@
 
 use embedded_graphics::{prelude::*, primitives::Rectangle};
 
+use crate::effects;
 use crate::input::{Button, Buttons, Event, Press};
 use crate::levels::{self, Level};
 use crate::menu::{self, Menu, Outcome, Sources, SystemAction};
@@ -199,9 +200,29 @@ pub(crate) fn swipe_offset(elapsed: u64) -> i32 {
     (WIDTH as u64 * eased / 1000) as i32
 }
 
+/// What's on screen, to notice when it changes to something else (and crossfade).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    App(usize),
+    /// An app switch: the name swipes in.
+    Switching,
+    /// [`Menu::view`].
+    Menu(u32),
+    /// Its number, so the next one in the queue counts as a change too.
+    Notification(u32),
+    /// The question's id.
+    Login(u32),
+    Ringing,
+}
+
+/// How long the screen takes to crossfade to something else.
+pub const SCREEN_FADE_MS: u64 = 200;
+
 /// A notification waiting or showing.
 #[derive(Clone, Debug)]
 struct Notification {
+    /// Numbered as they come, so each counts as something new on screen.
+    number: u32,
     marquee: Marquee,
     passing: bool,
     sound: Option<Sound>,
@@ -212,6 +233,7 @@ struct Notification {
 /// Queue a notification, dropping the oldest when full.
 fn push_notification(
     queue: &mut heapless::Deque<Notification, MAX_NOTIFICATIONS>,
+    counter: &mut u32,
     text: &str,
     color: Rgb888,
     sound: Option<Sound>,
@@ -221,7 +243,9 @@ fn push_notification(
     if queue.is_full() {
         queue.pop_front();
     }
+    *counter = counter.wrapping_add(1);
     let _ = queue.push_back(Notification {
+        number: *counter,
         marquee: Marquee::new(text, color),
         passing,
         sound,
@@ -311,6 +335,15 @@ pub struct Manager<'a, const N: usize> {
     mode: Mode,
     switch: Option<Switch>,
     notifications: heapless::Deque<Notification, MAX_NOTIFICATIONS>,
+    /// The last notification's number.
+    notification_count: u32,
+    /// What's on screen this frame, and what was on screen the frame before.
+    screen: Screen,
+    shown_screen: Option<Screen>,
+    /// The frame shown last (before overlays), to crossfade from.
+    shown: Framebuffer,
+    /// A crossfade in progress: the frame it started from, and when.
+    fade: Option<(Framebuffer, u64)>,
     /// Sound for the hardware side to play next.
     sound: Option<Sound>,
     last_input_ms: u64,
@@ -353,6 +386,11 @@ impl<'a, const N: usize> Manager<'a, N> {
             mode: Mode::App,
             switch: None,
             notifications: heapless::Deque::new(),
+            notification_count: 0,
+            screen: Screen::App(0),
+            shown_screen: None,
+            shown: Framebuffer::new(),
+            fade: None,
             sound: None,
             last_input_ms: now_ms,
             menu: Menu::new(),
@@ -630,12 +668,28 @@ impl<'a, const N: usize> Manager<'a, N> {
 
     /// Show a notification over everything until it is dismissed with C.
     pub fn notify(&mut self, text: &str, color: Rgb888) {
-        push_notification(&mut self.notifications, text, color, None, 0, false);
+        push_notification(
+            &mut self.notifications,
+            &mut self.notification_count,
+            text,
+            color,
+            None,
+            0,
+            false,
+        );
     }
 
     /// Like [`notify`](Self::notify), with a sound that repeats until dismissed.
     pub fn notify_with_sound(&mut self, text: &str, color: Rgb888, sound: Sound) {
-        push_notification(&mut self.notifications, text, color, Some(sound), SOUND_REPEATS, false);
+        push_notification(
+            &mut self.notifications,
+            &mut self.notification_count,
+            text,
+            color,
+            Some(sound),
+            SOUND_REPEATS,
+            false,
+        );
     }
 
     /// A sound to play now, if any. Call every frame, after [`render`](Self::render).
@@ -678,7 +732,15 @@ impl<'a, const N: usize> Manager<'a, N> {
                 self.login_answer = Some((prompt.id, accepted));
                 self.login_prompt = None;
                 let text = if accepted { "LOGGED IN" } else { "DECLINED" };
-                push_notification(&mut self.notifications, text, LOGIN_COLOR, None, 0, true);
+                push_notification(
+                    &mut self.notifications,
+                    &mut self.notification_count,
+                    text,
+                    LOGIN_COLOR,
+                    None,
+                    0,
+                    true,
+                );
                 // Answered: the rest of this press mustn't reach whatever is underneath.
                 self.swallowed[index] = event.press != Press::Up;
             }
@@ -822,6 +884,7 @@ impl<'a, const N: usize> Manager<'a, N> {
     pub fn render(&mut self, now_ms: u64, buttons: &Buttons, fb: &mut Framebuffer) {
         self.last_render_ms = now_ms;
         self.draw(now_ms, buttons, fb);
+        self.crossfade(now_ms, fb);
         if !self.display_on {
             let Ok(()) = fb.clear(Rgb888::BLACK);
         } else if let Some((level, until)) = self.overlay {
@@ -836,6 +899,32 @@ impl<'a, const N: usize> Manager<'a, N> {
             }
         }
         self.last_frame.clone_from(fb);
+    }
+
+    /// If the screen now shows something else than last frame, blend from the old
+    /// frame into the new one over [`SCREEN_FADE_MS`]. Not for an alarm going off
+    /// (it should be sudden), nor for an app switch (it swipes).
+    fn crossfade(&mut self, now_ms: u64, fb: &mut Framebuffer) {
+        if self.shown_screen != Some(self.screen) {
+            let first = self.shown_screen.is_none();
+            self.shown_screen = Some(self.screen);
+            self.fade = (!first && !matches!(self.screen, Screen::Ringing | Screen::Switching))
+                .then(|| (self.shown.clone(), now_ms));
+        }
+        if let Some((from, since)) = &self.fade {
+            let elapsed = now_ms.saturating_sub(*since);
+            if elapsed >= SCREEN_FADE_MS {
+                self.fade = None;
+            } else {
+                let t = effects::ease((elapsed * 256 / SCREEN_FADE_MS) as u16);
+                for y in 0..HEIGHT {
+                    for x in 0..WIDTH {
+                        fb.set(x, y, effects::mix(from.pixel(x, y), fb.pixel(x, y), t));
+                    }
+                }
+            }
+        }
+        self.shown.clone_from(fb);
     }
 
     fn draw(&mut self, now_ms: u64, buttons: &Buttons, fb: &mut Framebuffer) {
@@ -861,6 +950,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                 let plays = if alert.repeat { SOUND_REPEATS } else { 1 };
                 push_notification(
                     &mut self.notifications,
+                    &mut self.notification_count,
                     alert.text,
                     alert.color,
                     alert.sound,
@@ -874,6 +964,7 @@ impl<'a, const N: usize> Manager<'a, N> {
         let Ok(()) = fb.clear(Rgb888::BLACK);
         match self.ringing() {
             Some(r) => {
+                self.screen = Screen::Ringing;
                 self.display_on = true;
                 self.ringing_since_ms.get_or_insert(now_ms);
                 if now_ms >= self.next_alarm_sound_ms {
@@ -901,6 +992,7 @@ impl<'a, const N: usize> Manager<'a, N> {
             if now_ms.saturating_sub(prompt.since_ms) >= LOGIN_PROMPT_MS {
                 self.login_prompt = None; // nobody answered: the server says so
             } else {
+                self.screen = Screen::Login(prompt.id);
                 let Ok(_) = prompt.marquee.render(now_ms, true, fb);
                 if let Some(progress) = buttons.hold_progress(Button::C, now_ms) {
                     draw_hold_bar(progress, fb);
@@ -921,6 +1013,7 @@ impl<'a, const N: usize> Manager<'a, N> {
             let passing = n.passing;
             let Ok(showing) = n.marquee.render(now_ms, !passing, fb);
             if showing {
+                self.screen = Screen::Notification(n.number);
                 return;
             }
             // A passing notification has scrolled off: done, show what's underneath.
@@ -929,6 +1022,7 @@ impl<'a, const N: usize> Manager<'a, N> {
 
         match self.mode {
             Mode::Menu => {
+                self.screen = Screen::Menu(self.menu.view());
                 let mut system = menu::System {
                     clock: &mut self.clock,
                     now_ms,
@@ -942,6 +1036,7 @@ impl<'a, const N: usize> Manager<'a, N> {
             Mode::App => {
                 match &self.switch {
                     Some(s) if now_ms.saturating_sub(s.started_ms) < NAME_MS => {
+                        self.screen = Screen::Switching;
                         let offset = swipe_offset(now_ms.saturating_sub(s.started_ms));
                         // Name from the right: everything moves left, and vice versa.
                         let dir = if s.from_right { -1 } else { 1 };
@@ -955,6 +1050,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                         );
                     }
                     _ => {
+                        self.screen = Screen::App(self.current);
                         self.switch = None;
                         self.apps[self.current].render(
                             &Ctx {
@@ -1052,7 +1148,9 @@ mod tests {
         assert_eq!(m.current_name(), "Y");
         let fb = screen(&mut m, 100 + SLIDE_MS + 10);
         assert_ne!(fb.pixel(0, 0), Rgb888::GREEN, "name, not the app");
-        assert_eq!(screen(&mut m, 100 + NAME_MS).pixel(0, 0), Rgb888::GREEN);
+        // Then the name crossfades into the app.
+        screen(&mut m, 100 + NAME_MS);
+        assert_eq!(screen(&mut m, 100 + NAME_MS + SCREEN_FADE_MS).pixel(0, 0), Rgb888::GREEN);
 
         short(&mut m, Button::A, 5000);
         assert_eq!(m.current_name(), "X", "wraps around");
@@ -1191,6 +1289,32 @@ mod tests {
     }
 
     #[test]
+    fn the_screen_crossfades_to_something_else() {
+        use embedded_graphics::pixelcolor::RgbColor;
+        let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
+        let mut m = Manager::new([&mut x, &mut y], 0);
+        let app = screen(&mut m, 0);
+        assert_eq!(app.pixel(0, 0), Rgb888::RED, "the first frame: nothing to fade from");
+
+        // A notification: starts as the app, blends, ends as the notification.
+        m.notify("hello", Rgb888::WHITE);
+        assert_eq!(screen(&mut m, 1000), app, "the old screen first");
+        let half = screen(&mut m, 1000 + SCREEN_FADE_MS / 2).pixel(0, 0);
+        assert!(half.r() > 0 && half.r() < 255, "half way: {half:?}");
+        let note = screen(&mut m, 1000 + SCREEN_FADE_MS);
+        assert_eq!(note.pixel(0, 0), Rgb888::BLACK, "then only the notification");
+
+        // The menu too: open it, and it fades in from the notification's screen.
+        short(&mut m, Button::C, 2000); // dismiss
+        screen(&mut m, 2000);
+        screen(&mut m, 2000 + SCREEN_FADE_MS);
+        m.handle(ev(Button::D, Press::Down), 3000);
+        m.handle(ev(Button::D, Press::Long), 3000);
+        assert_eq!(screen(&mut m, 3000).pixel(0, 0), Rgb888::RED, "the app, as the menu opens");
+        assert_ne!(screen(&mut m, 3000 + SCREEN_FADE_MS).pixel(0, 0), Rgb888::RED, "the menu");
+    }
+
+    #[test]
     fn notification_swallows_input_until_c() {
         let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
         let mut m = Manager::new([&mut x, &mut y], 0);
@@ -1205,7 +1329,8 @@ mod tests {
         assert_eq!(m.notification_count(), 1);
         short(&mut m, Button::C, 0);
         assert_eq!(m.notification_count(), 0);
-        assert_eq!(screen(&mut m, 0).pixel(0, 0), Rgb888::RED);
+        screen(&mut m, 0); // crossfading back to the app…
+        assert_eq!(screen(&mut m, SCREEN_FADE_MS).pixel(0, 0), Rgb888::RED, "…then the app");
         drop(m);
         assert!(x.events.is_empty(), "nothing leaked to the app");
     }

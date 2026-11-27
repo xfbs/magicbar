@@ -3,6 +3,8 @@
 //! - [`Afterglow`]: pixels that go dark fade out instead of switching off, like an
 //!   old phosphor or filament display
 //! - [`pulse`]: a brightness that falls and rises smoothly, e.g. for something paused
+//! - [`mix`]: a colour part-way between two, for crossfades
+//! - [`ease`]: a gentle start and a gentle arrival (smoothstep), for any of these
 
 use embedded_graphics::pixelcolor::RgbColor;
 
@@ -126,11 +128,23 @@ fn full_pulse(elapsed_ms: u64, period_ms: u64) -> u8 {
     let period = period_ms.max(2);
     let half = period / 2;
     let into = elapsed_ms % period;
-    // 0 at full, 1000 at dark, back to 0: a triangle…
-    let x = into.min(period - into).min(half) * 1000 / half;
-    // …smoothed: 3x² − 2x³.
-    let s = x * x * (3000 - 2 * x) / 1_000_000;
-    (255 * (1000 - s) / 1000) as u8
+    // 0 at full, 256 at dark, back to 0: a triangle, eased.
+    let x = (into.min(period - into).min(half) * 256 / half) as u16;
+    (255 - u32::from(ease(x)) * 255 / 256) as u8
+}
+
+/// Progress `t` (0..=256) eased: slow to start, slow to arrive (smoothstep,
+/// 3t² − 2t³). Still 0..=256.
+pub fn ease(t: u16) -> u16 {
+    let t = u64::from(t.min(256));
+    (t * t * (3 * 256 - 2 * t) / (256 * 256)) as u16
+}
+
+/// A colour `t`/256 of the way from `from` to `to` (0: `from`, 256: `to`).
+pub fn mix(from: Rgb888, to: Rgb888, t: u16) -> Rgb888 {
+    let t = i32::from(t.min(256));
+    let f = |a: u8, b: u8| (i32::from(a) + (i32::from(b) - i32::from(a)) * t / 256) as u8;
+    Rgb888::new(f(from.r(), to.r()), f(from.g(), to.g()), f(from.b(), to.b()))
 }
 
 /// `color` at `level`/255 of its brightness.
@@ -170,6 +184,22 @@ mod tests {
             t += 16;
         }
         shown
+    }
+
+    #[test]
+    fn ease_starts_and_arrives_gently() {
+        assert_eq!((ease(0), ease(128), ease(256)), (0, 128, 256));
+        assert!(ease(16) < 16 && ease(240) > 240, "slow at both ends");
+        assert!((0..256).all(|t| ease(t) <= ease(t + 1)), "never goes back");
+    }
+
+    #[test]
+    fn mix_goes_from_one_colour_to_the_other() {
+        let (a, b) = (Rgb888::new(0, 200, 100), Rgb888::new(200, 0, 100));
+        assert_eq!(mix(a, b, 0), a);
+        assert_eq!(mix(a, b, 256), b);
+        assert_eq!(mix(a, b, 128), Rgb888::new(100, 100, 100));
+        assert_eq!(mix(BLACK, WARM, 128), Rgb888::new(127, 85, 30), "fading in");
     }
 
     #[test]

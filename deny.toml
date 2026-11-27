@@ -1,7 +1,7 @@
 # cargo-deny: licences, security advisories, where crates come from.
 #
 #   cargo deny check                                    # host workspace
-#   cargo deny --manifest-path firmware/Cargo.toml check --config deny.toml
+#   cargo deny --manifest-path firmware/Cargo.toml check  # firmware (uses this file too)
 
 [advisories]
 # Unmaintained crates: only ours to act on when we depend on them directly (the

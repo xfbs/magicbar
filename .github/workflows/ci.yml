@@ -113,6 +113,4 @@ jobs:
         with:
           manifest-path: firmware/Cargo.toml
           command: check
-          # The firmware uses the root config. One word: the action passes this as a
-          # single argument, so `--config deny.toml` would arrive with the space in it.
-          command-arguments: --config=deny.toml
+          # Finds deny.toml in the repository root by itself.

@@ -34,4 +34,4 @@ size:
 
 deny:
   cargo deny check
-  cargo deny --manifest-path firmware/Cargo.toml check --config deny.toml
+  cargo deny --manifest-path firmware/Cargo.toml check

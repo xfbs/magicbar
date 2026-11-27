@@ -8,8 +8,9 @@
 //!  4 login code   🔒 7Q2K-M9XD-4H6P                       (scrolling)
 //! ```
 //!
-//! Colours: green connected, amber working on it (bars fill up, the server blinks),
-//! red failed (retrying; the reason is on its screen), dim off or not set.
+//! Colours: green connected, amber working on it (a ripple runs through the bars, the
+//! server icon pulses), red failed (retrying; the reason is on its screen), dim off
+//! or not set.
 //!
 //! Coming back to the app starts at the overview.
 
@@ -18,6 +19,7 @@ use core::fmt::Write as _;
 use embedded_graphics::{prelude::*, primitives::Rectangle};
 
 use crate::app::{App, Ctx, SLIDE_MS, swipe_offset};
+use crate::effects;
 use crate::input::{Button, Event, Press};
 use crate::net::{ServerState, ServerStatus, WifiState, WifiStatus};
 use crate::text::{self, SMALL_FONT};
@@ -102,26 +104,37 @@ fn bars_for(rssi: i16) -> u8 {
     }
 }
 
-/// The bars: which are lit, and their colour.
-fn bars(wifi: &WifiStatus, now_ms: u64) -> (u8, Rgb888) {
+/// While joining, each bar pulses this much later than the one before: a ripple
+/// running left to right.
+const RIPPLE_STEP_MS: u64 = 200;
+
+/// Each bar's colour, left to right.
+fn bars(wifi: &WifiStatus, now_ms: u64) -> [Rgb888; 4] {
+    let lit = |n: u8, color| core::array::from_fn(|i| if i < usize::from(n) { color } else { DIM });
     match wifi.state {
-        WifiState::Connected => (wifi.rssi.map_or(4, bars_for), GREEN),
-        // Filling up, over and over, while it works on it.
-        WifiState::Connecting { .. } | WifiState::Joined => (((now_ms / 300) % 5) as u8, AMBER),
-        WifiState::Retrying { .. } => (4, RED),
-        WifiState::Off | WifiState::Starting => (0, DIM),
+        WifiState::Connected => lit(wifi.rssi.map_or(4, bars_for), GREEN),
+        // Working on it: a ripple through all four.
+        WifiState::Connecting { .. } | WifiState::Joined => core::array::from_fn(|i| {
+            let behind = 4 * effects::PULSE_MS - i as u64 * RIPPLE_STEP_MS; // never < 0
+            let level = effects::pulse(now_ms + behind, effects::PULSE_MS, effects::PULSE_LOW);
+            effects::scaled(AMBER, level)
+        }),
+        WifiState::Retrying { .. } => lit(4, RED),
+        WifiState::Off | WifiState::Starting => lit(0, DIM),
     }
 }
 
-/// The server icon's colour: blinking while connecting.
+/// The server icon's colour: pulsing while connecting.
 fn server_color(server: &ServerStatus, now_ms: u64) -> Rgb888 {
     if server.address.is_empty() {
         return DIM;
     }
     match server.state {
         ServerState::Connected => GREEN,
-        ServerState::Connecting if (now_ms / 500).is_multiple_of(2) => AMBER,
-        ServerState::Connecting | ServerState::Off => DIM,
+        ServerState::Connecting => {
+            effects::scaled(AMBER, effects::pulse(now_ms, effects::PULSE_MS, effects::PULSE_LOW))
+        }
+        ServerState::Off => DIM,
         ServerState::Retrying { .. } => RED,
     }
 }
@@ -211,14 +224,12 @@ fn code_details(server: &ServerStatus) -> (heapless::String<128>, Rgb888) {
 }
 
 /// Four bars, 2 to 8 pixels tall, standing on row 9, from `x`.
-fn draw_bars(x: i32, lit: u8, color: Rgb888, fb: &mut Framebuffer) {
-    for i in 0..4u8 {
-        let height = 2 * u32::from(i + 1);
-        let bar = Rectangle::new(
-            Point::new(x + 2 * i32::from(i), 10 - height as i32),
-            Size::new(1, height),
-        );
-        let Ok(()) = fb.fill_solid(&bar, if i < lit { color } else { DIM });
+fn draw_bars(x: i32, colors: [Rgb888; 4], fb: &mut Framebuffer) {
+    for (i, color) in colors.into_iter().enumerate() {
+        let height = 2 * (i as u32 + 1);
+        let bar =
+            Rectangle::new(Point::new(x + 2 * i as i32, 10 - height as i32), Size::new(1, height));
+        let Ok(()) = fb.fill_solid(&bar, color);
     }
 }
 
@@ -262,13 +273,11 @@ fn draw_page(page: Page, ctx: &Ctx, elapsed_ms: u64, fb: &mut Framebuffer) {
     let now_ms = ctx.now_ms;
     match page {
         Page::Overview => {
-            let (lit, color) = bars(ctx.wifi, now_ms);
-            draw_bars(OVERVIEW_WIFI_X, lit, color, fb);
+            draw_bars(OVERVIEW_WIFI_X, bars(ctx.wifi, now_ms), fb);
             draw_icon(&SERVER_ICON, OVERVIEW_SERVER_X, 2, server_color(ctx.server, now_ms), fb);
         }
         Page::Wifi => {
-            let (lit, color) = bars(ctx.wifi, now_ms);
-            draw_bars(1, lit, color, fb);
+            draw_bars(1, bars(ctx.wifi, now_ms), fb);
             let (line, color) = wifi_details(ctx.wifi);
             draw_details(&line, color, elapsed_ms, fb);
         }
@@ -410,14 +419,11 @@ mod tests {
             DIM
         );
         let connecting = server(ServerState::Connecting, "");
-        let blink: Vec<Rgb888> = [0, 500]
-            .iter()
-            .map(|&t| {
-                draw_with(Page::Overview, &wifi, &connecting, t)
-                    .pixel(OVERVIEW_SERVER_X as usize, 2)
-            })
-            .collect();
-        assert_eq!(blink, [AMBER, DIM], "blinks while connecting");
+        let icon = |t| {
+            draw_with(Page::Overview, &wifi, &connecting, t).pixel(OVERVIEW_SERVER_X as usize, 2)
+        };
+        assert_eq!(icon(0), AMBER, "pulses while connecting: full…");
+        assert_eq!(icon(500), effects::scaled(AMBER, effects::PULSE_LOW), "…to half, never off");
     }
 
     #[test]
@@ -428,11 +434,23 @@ mod tests {
     }
 
     #[test]
-    fn joining_animates() {
+    fn joining_ripples_through_the_bars() {
+        use embedded_graphics::pixelcolor::RgbColor;
         let joining = status(WifiState::Connecting { attempt: 1 }, None);
-        let counts: Vec<usize> =
-            (0..5).map(|i| lit_bars(&draw(&joining, i * 300), AMBER)).collect();
-        assert_eq!(counts, [0, 1, 2, 3, 4]);
+        // Each bar's brightness (red channel, at its foot), frames 16 ms apart.
+        let bar = |t: u64, i: usize| draw(&joining, t).pixel(1 + 2 * i, 9).r();
+        for t in (0..2000).step_by(16) {
+            for i in 0..4 {
+                assert!(bar(t, i) >= AMBER.r() / 2 - 1, "never below half: bar {i} at {t}");
+            }
+            // Each bar does what the one before did, a step later.
+            if t >= RIPPLE_STEP_MS {
+                assert_eq!(bar(t, 1), bar(t - RIPPLE_STEP_MS, 0), "a ripple, at {t}");
+            }
+            if t >= 16 {
+                assert!(bar(t, 0).abs_diff(bar(t - 16, 0)) <= 12, "smooth, at {t}");
+            }
+        }
     }
 
     #[test]

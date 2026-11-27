@@ -29,10 +29,9 @@ use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::sound::Sound;
 use crate::{Framebuffer, Rgb888, WIDTH};
 
-/// How long one pulse of the paused digits takes.
-const PAUSE_PULSE_MS: u64 = 1000;
-/// How dim the paused digits get (255 = full): they stay readable.
-const PAUSE_LOW: u8 = 128;
+/// The paused digits pulse like everything else that waits.
+const PAUSE_PULSE_MS: u64 = effects::PULSE_MS;
+const PAUSE_LOW: u8 = effects::PULSE_LOW;
 /// One breath of the current round's dot during a work session…
 const BREATH_MS: u64 = 2000;
 /// …down to this (255 = full). Paused, it stays where it is.

@@ -115,6 +115,12 @@ impl Afterglow {
     }
 }
 
+/// The usual pulse: one a second, between full and half. Anything that pulses to
+/// say "waiting" or "this one" uses it, so they all feel alike.
+pub const PULSE_MS: u64 = 1000;
+/// The usual pulse's lowest point (255 = full): half, never dark.
+pub const PULSE_LOW: u8 = 128;
+
 /// Brightness (255 = full) for a smooth pulse between full and `low`: full at
 /// `elapsed_ms` 0, down to `low` half a `period_ms` later, full again after a whole
 /// one. Symmetric, with gentle turns at both ends (smoothstep). Use with [`scaled`].

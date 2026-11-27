@@ -152,8 +152,9 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
     notifications, login question, app name → app, back to the clock)
   - [x] The brightness / volume overlay fades in and out
   - [x] Sleep and waking fade the display out and in
-  - [ ] Pulses instead of blinks: the clock's `--:--`, the field being edited in
-    the menu, the Network app's server icon, its Wi-Fi bars, Status slots
+  - [x] Pulses instead of blinks (100 ↔ 50 %, `effects::PULSE_*`): the clock's
+    `--:--`, the field being edited in the menu, the Network app's server icon;
+    a ripple through its Wi-Fi bars. (Status slots: left until it has real data)
   - [ ] The hold bar grows smoothly (its leading pixel lights gradually)
   - [ ] The Timer's and Pomodoro's bars shrink smoothly (the end pixel dims)
   - [ ] Later: app switching slides up and down (instead of left and right), and

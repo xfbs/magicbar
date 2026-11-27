@@ -1,12 +1,12 @@
 //! Clock: the time as `HH:MM:SS` (or `HH:MM`). C shows the date for a few seconds.
 //!
 //! Digits fade out as they change (an [`Afterglow`]), and so do the time and the date
-//! as they swap. Until the time is set, shows blinking dashes.
+//! as they swap. Until the time is set, shows pulsing dashes.
 //!
 //! Settings: `SECS` (show seconds), `24H` (off: 12-hour, no AM/PM).
 
 use crate::app::{App, Ctx};
-use crate::effects::Afterglow;
+use crate::effects::{self, Afterglow};
 use crate::input::{Button, Event, Press};
 use crate::settings::{Kind, Setting, Settings, Value};
 use crate::text::{self, SMALL_FONT};
@@ -87,13 +87,12 @@ impl App for Clock {
 
     fn render(&mut self, ctx: &Ctx, fb: &mut Framebuffer) {
         let Some(t) = ctx.local_time() else {
-            // Not set: blink, like a microwave after a power cut (a hard blink: no glow).
+            // Not set: the dashes pulse, asking for the time (like a microwave after a
+            // power cut, only gentler).
             self.glow.reset();
-            if ctx.now_ms % 1000 < 500 {
-                let groups: &[&str] =
-                    if self.seconds { &["--", "--", "--"] } else { &["--", "--"] };
-                let Ok(()) = text::draw_digit_groups(groups, COLOR, fb);
-            }
+            let groups: &[&str] = if self.seconds { &["--", "--", "--"] } else { &["--", "--"] };
+            let level = effects::pulse(ctx.now_ms, effects::PULSE_MS, effects::PULSE_LOW);
+            let Ok(()) = text::draw_digit_groups(groups, effects::scaled(COLOR, level), fb);
             return;
         };
 
@@ -185,11 +184,23 @@ mod tests {
     }
 
     #[test]
-    fn blinks_when_not_set() {
+    fn pulses_when_not_set() {
+        use embedded_graphics::pixelcolor::RgbColor;
         let wall = WallClock::new();
         let mut clock = Clock::new();
-        assert!(draw(&mut clock, &wall, 0).lit_count() > 0);
-        assert_eq!(draw(&mut clock, &wall, 600).lit_count(), 0);
+        let brightest = |fb: &Framebuffer| {
+            (0..crate::HEIGHT)
+                .flat_map(|y| (0..crate::WIDTH).map(move |x| (x, y)))
+                .map(|(x, y)| fb.pixel(x, y).r())
+                .max()
+                .unwrap()
+        };
+        let levels: Vec<u8> =
+            (0..=1000).step_by(16).map(|t| brightest(&draw(&mut clock, &wall, t))).collect();
+        assert_eq!(levels[0], COLOR.r(), "full");
+        let half = levels[levels.len() / 2];
+        assert!(half.abs_diff(COLOR.r() / 2) <= 3, "down to half, never dark: {half}");
+        assert!(levels.windows(2).all(|w| w[0].abs_diff(w[1]) <= 12), "smooth: {levels:?}");
     }
 
     #[test]

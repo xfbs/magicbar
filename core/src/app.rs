@@ -346,6 +346,10 @@ pub struct Manager<'a, const N: usize> {
     shown: Framebuffer,
     /// A crossfade in progress: the frame it started from, and when.
     fade: Option<(Framebuffer, u64)>,
+    /// Values changing in the menu fade out (only within one view of it: moving to
+    /// another line crossfades instead), and the view it's for.
+    menu_glow: effects::Afterglow,
+    menu_glow_view: Option<u32>,
     /// Sound for the hardware side to play next.
     sound: Option<Sound>,
     last_input_ms: u64,
@@ -395,6 +399,8 @@ impl<'a, const N: usize> Manager<'a, N> {
             shown_screen: None,
             shown: Framebuffer::new(),
             fade: None,
+            menu_glow: effects::Afterglow::new(),
+            menu_glow_view: None,
             sound: None,
             last_input_ms: now_ms,
             menu: Menu::new(),
@@ -872,6 +878,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                     swallow();
                     self.mode = Mode::Menu;
                     self.menu = Menu::new();
+                    self.menu_glow_view = None;
                 }
                 _ => self.apps[self.current].handle(
                     event,
@@ -1050,7 +1057,8 @@ impl<'a, const N: usize> Manager<'a, N> {
 
         match self.mode {
             Mode::Menu => {
-                self.screen = Screen::Menu(self.menu.view());
+                let view = self.menu.view();
+                self.screen = Screen::Menu(view);
                 let mut system = menu::System {
                     clock: &mut self.clock,
                     now_ms,
@@ -1060,6 +1068,12 @@ impl<'a, const N: usize> Manager<'a, N> {
                 let mut sources =
                     Sources { app: self.apps[self.current].settings(), system: &mut system };
                 self.menu.render(now_ms, &mut sources, fb);
+                // A value changing in place fades out; a new line or view starts afresh.
+                if self.menu_glow_view != Some(view) {
+                    self.menu_glow.reset();
+                    self.menu_glow_view = Some(view);
+                }
+                self.menu_glow.apply(now_ms, fb);
             }
             Mode::App => {
                 match &self.switch {
@@ -1340,6 +1354,62 @@ mod tests {
         m.handle(ev(Button::D, Press::Long), 3000);
         assert_eq!(screen(&mut m, 3000).pixel(0, 0), Rgb888::RED, "the app, as the menu opens");
         assert_ne!(screen(&mut m, 3000 + SCREEN_FADE_MS).pixel(0, 0), Rgb888::RED, "the menu");
+    }
+
+    #[test]
+    fn values_changing_in_the_menu_glow() {
+        let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
+        let mut m = Manager::new([&mut x, &mut y], 0);
+        m.handle(ev(Button::D, Press::Down), 0);
+        m.handle(ev(Button::D, Press::Long), 0);
+        m.handle(ev(Button::D, Press::Up), 0);
+        short(&mut m, Button::C, 100); // SYSTEM
+        for _ in 0..3 {
+            short(&mut m, Button::A, 100); // TIME → DATE → UTC → NTP
+        }
+        // Let every crossfade and glow settle.
+        let mut t = 100;
+        while t < 1500 {
+            screen(&mut m, t);
+            t += 16;
+        }
+        let on = screen(&mut m, 1500);
+
+        short(&mut m, Button::C, 1516); // NTP ON → OFF
+        let changed = screen(&mut m, 1516);
+        let mut later = Framebuffer::new();
+        let mut t = 1516;
+        while t < 1516 + 1000 {
+            later = screen(&mut m, t);
+            t += 16;
+        }
+        assert_ne!(on, later, "the value changed");
+        let lit_in_both = |a: &Framebuffer, b: &Framebuffer| {
+            (0..HEIGHT)
+                .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                .filter(|&(x, y)| a.pixel(x, y) != Rgb888::BLACK || b.pixel(x, y) != Rgb888::BLACK)
+                .count()
+        };
+        assert!(
+            changed.lit_count() > later.lit_count()
+                && changed.lit_count() <= lit_in_both(&on, &later),
+            "right after: the new value, with the old one still glowing"
+        );
+
+        // Another line: no ghosts of this one, once the crossfade is done.
+        short(&mut m, Button::A, 3000);
+        let mut t = 3000;
+        let mut settled = Framebuffer::new();
+        while t <= 3000 + SCREEN_FADE_MS + 16 {
+            settled = screen(&mut m, t);
+            t += 16;
+        }
+        let mut again = Framebuffer::new();
+        while t <= 4500 {
+            again = screen(&mut m, t);
+            t += 16;
+        }
+        assert_eq!(settled, again, "nothing left fading after the move");
     }
 
     #[test]

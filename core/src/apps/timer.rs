@@ -44,10 +44,9 @@ enum State {
     },
 }
 
-/// How long one pulse of the paused digits takes.
-const PAUSE_PULSE_MS: u64 = 1000;
-/// How dim the paused digits get (255 = full): they stay readable.
-const PAUSE_LOW: u8 = 128;
+/// The paused digits pulse like everything else that waits.
+const PAUSE_PULSE_MS: u64 = effects::PULSE_MS;
+const PAUSE_LOW: u8 = effects::PULSE_LOW;
 
 /// The timer app.
 #[derive(Debug)]

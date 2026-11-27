@@ -10,10 +10,11 @@
 //! ```
 //!
 //! Browse screen: `LABEL  VALUE` on one line (5×8 font), dots along the bottom row for
-//! where you are. Edit screen: the value large, the field being edited blinking.
+//! where you are. Edit screen: the value large, the field being edited pulsing.
 
 use embedded_graphics::prelude::*;
 
+use crate::effects;
 use crate::input::{Button, Event, Press};
 use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::text::{self, FONT, SMALL_FONT, Sep};
@@ -27,8 +28,6 @@ const VALUE_COLOR: Rgb888 = Rgb888::new(255, 170, 60);
 const DOT_COLOR: Rgb888 = Rgb888::new(40, 40, 40);
 /// Top of the browse line's cells (5×8 capitals cover rows 3..=8).
 const LINE_Y: i32 = 2;
-/// The field being edited is hidden for this part of every second.
-const BLINK_OFF_MS: u64 = 300;
 
 /// Settings everyone has: the clock.
 pub struct System<'c> {
@@ -311,18 +310,37 @@ impl Menu {
     }
 }
 
-/// The value large, the field being edited blinking.
+/// The value large, the field being edited pulsing (never out of sight).
 fn draw_editor(edit: &Edit, kind: &Kind, now_ms: u64, fb: &mut Framebuffer) {
-    let blink_off = now_ms % 1000 >= 1000 - BLINK_OFF_MS;
     match edit.value.groups() {
         Some(groups) => {
             let sep = if matches!(edit.value, Value::Date { .. }) { Sep::Dot } else { Sep::Colon };
-            let strs: heapless::Vec<&str, 3> = groups
+            let field = edit.field as usize;
+            // Everything but the field (separators included), at full…
+            let others: heapless::Vec<&str, 3> = groups
                 .iter()
                 .enumerate()
-                .map(|(f, g)| if blink_off && f == edit.field as usize { "  " } else { g.as_str() })
+                .map(|(f, g)| if f == field { "  " } else { g.as_str() })
                 .collect();
-            let Ok(()) = text::draw_digit_groups_with(&strs, sep, VALUE_COLOR, fb);
+            let Ok(()) = text::draw_digit_groups_with(&others, sep, VALUE_COLOR, fb);
+            // …and the field on its own, pulsing.
+            let only: heapless::Vec<&str, 3> = groups
+                .iter()
+                .enumerate()
+                .map(|(f, g)| if f == field { g.as_str() } else { "  " })
+                .collect();
+            let mut field_fb = Framebuffer::new();
+            let Ok(()) = text::draw_digit_groups_with(&only, sep, VALUE_COLOR, &mut field_fb);
+            let level = effects::pulse(now_ms, effects::PULSE_MS, effects::PULSE_LOW);
+            let dimmed = effects::scaled(VALUE_COLOR, level);
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    // Separators are already there, at full.
+                    if field_fb.pixel(x, y) != Rgb888::BLACK && fb.pixel(x, y) == Rgb888::BLACK {
+                        fb.set(x, y, dimmed);
+                    }
+                }
+            }
         }
         None => {
             let shown = edit.value.show(kind);
@@ -483,6 +501,32 @@ mod tests {
         short(&mut menu, Button::C, &mut src); // save
         let t = clock.local(0).unwrap();
         assert_eq!((t.day, t.month, t.hour, t.minute), (11, 3, 14, 20));
+    }
+
+    #[test]
+    fn the_field_being_edited_pulses_and_stays_in_sight() {
+        use embedded_graphics::pixelcolor::RgbColor;
+        let edit = Edit { value: Value::Time { hour: 7, minute: 45 }, field: 1 };
+        // Brightest pixel in the left half (hours) and the right half (minutes).
+        let halves = |now: u64| {
+            let mut fb = Framebuffer::new();
+            draw_editor(&edit, &Kind::Time, now, &mut fb);
+            let max_in = |xs: core::ops::Range<usize>| {
+                xs.flat_map(|x| (0..HEIGHT).map(move |y| (x, y)))
+                    .map(|(x, y)| fb.pixel(x, y).g())
+                    .max()
+                    .unwrap()
+            };
+            (max_in(0..WIDTH / 2 - 1), max_in(WIDTH / 2 + 2..WIDTH))
+        };
+        let full = VALUE_COLOR.g();
+        let frames: Vec<(u8, u8)> = (0..=1000).step_by(16).map(halves).collect();
+        assert!(frames.iter().all(|&(hours, _)| hours == full), "the other field steady");
+        let minutes: Vec<u8> = frames.iter().map(|&(_, m)| m).collect();
+        assert_eq!(minutes[0], full);
+        let low = minutes[minutes.len() / 2];
+        assert!(low.abs_diff(full / 2) <= 3, "down to half, never gone: {low}");
+        assert!(minutes.windows(2).all(|w| w[0].abs_diff(w[1]) <= 12), "smooth: {minutes:?}");
     }
 
     #[test]

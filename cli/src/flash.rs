@@ -33,12 +33,15 @@ const RESET_INTERFACE: (u8, u8, u8) = (0xFF, 0x00, 0x01);
 const RESET_REQUEST_BOOTSEL: u8 = 0x01;
 /// How long the board may take to restart, either way.
 const RESTART_TIMEOUT: Duration = Duration::from_secs(15);
-/// Written and checked this much at a time (and the progress shown).
+/// Written and checked this much at a time (and the progress shown): whole pages.
 const CHUNK: usize = 16 * 1024;
+/// The flash's page: the boot ROM writes and reads whole pages only.
+const PAGE: usize = 256;
 
 /// `magicbar usb flash`.
 pub fn flash(target: &Target) -> Result<()> {
-    let image = built_in();
+    let mut image = built_in();
+    pad_to_pages(&mut image.bytes);
     println!(
         "firmware {} ({}), {} KiB",
         env!("CARGO_PKG_VERSION"),
@@ -46,9 +49,13 @@ pub fn flash(target: &Target) -> Result<()> {
         image.bytes.len() / 1024
     );
     enter_boot_mode(target)?;
-    pollster::block_on(async {
+    block_on(async {
         let mut picoboot = boot_rom().await?;
         let conn = prepare(&mut picoboot).await?;
+        let page = conn.target().flash_page_size() as usize;
+        if page != PAGE {
+            bail!("the boot ROM's flash pages are {page} bytes, not {PAGE}: can't flash it");
+        }
         let sector = conn.target().flash_sector_size() as usize;
         let length = image.bytes.len().div_ceil(sector) * sector;
         step("erasing");
@@ -72,7 +79,6 @@ pub fn flash(target: &Target) -> Result<()> {
         conn.reboot(Duration::from_millis(200)).await?;
         Ok::<_, anyhow::Error>(())
     })?;
-    println!();
     let (version, commit, _) = wait_for_board(target)?;
     println!("done: the board runs {version} ({commit}); settings kept");
     Ok(())
@@ -103,7 +109,7 @@ pub fn factory_reset(target: &Target, yes: bool) -> Result<()> {
         }
     }
     enter_boot_mode(target)?;
-    pollster::block_on(async {
+    block_on(async {
         let mut picoboot = boot_rom().await?;
         let conn = prepare(&mut picoboot).await?;
         step("erasing the settings");
@@ -112,7 +118,6 @@ pub fn factory_reset(target: &Target, yes: bool) -> Result<()> {
         conn.reboot(Duration::from_millis(200)).await?;
         Ok::<_, anyhow::Error>(())
     })?;
-    println!();
     let (_, _, new_key) = wait_for_board(target)?;
     println!("done: the board starts as new, key {}", fingerprint(&new_key));
 
@@ -130,6 +135,12 @@ pub fn factory_reset(target: &Target, yes: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Run `work` (talking to the boot ROM) to the end. Nothing more is needed: nusb
+/// runs its blocking calls on its own thread pool (picoboot-nusb's `smol`).
+fn block_on<T>(work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    pollster::block_on(work)
 }
 
 /// The image built into this CLI (the `flash` feature always builds one in).
@@ -247,12 +258,36 @@ fn wait_for_board(target: &Target) -> Result<(String, String, [u8; 32])> {
     }
 }
 
-fn step(what: &str) {
-    print!("\r{what}…{:20}", "");
-    let _ = std::io::stdout().flush();
+/// The image padded with `0xFF` (erased flash) to whole pages: written and read
+/// back as it is, nothing filled in by anyone else.
+fn pad_to_pages(bytes: &mut Vec<u8>) {
+    bytes.resize(bytes.len().div_ceil(PAGE) * PAGE, 0xFF);
 }
 
+/// A step, on its own line.
+fn step(what: &str) {
+    println!("{what}…");
+}
+
+/// How far a step has got, updated in place (end the line with `println!()`).
 fn progress(what: &str, done: usize, total: usize) {
     print!("\r{what} {:3} %", done * 100 / total.max(1));
     let _ = std::io::stdout().flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_are_padded_to_whole_pages_with_erased_bytes() {
+        let mut bytes = vec![1; 2 * PAGE + 3];
+        pad_to_pages(&mut bytes);
+        assert_eq!(bytes.len(), 3 * PAGE);
+        assert!(bytes[2 * PAGE + 3..].iter().all(|&b| b == 0xFF));
+        let mut exact = vec![1; PAGE];
+        pad_to_pages(&mut exact);
+        assert_eq!(exact.len(), PAGE, "already whole: unchanged");
+        assert_eq!(CHUNK % PAGE, 0, "chunks are whole pages too");
+    }
 }

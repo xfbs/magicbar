@@ -26,7 +26,9 @@ heapless = "0.9"
 magicbar-protocol = { version = "0.1.0", path = "../protocol", features = ["host"] }
 nusb = "0.2"
 picoboot = { version = "0.4", optional = true }
-picoboot-nusb = { version = "0.1", optional = true }
+# `smol`: nusb runs its blocking calls on a small thread pool, under any executor
+# (pollster here), instead of needing a Tokio runtime.
+picoboot-nusb = { version = "0.1", default-features = false, features = ["smol"], optional = true }
 pollster = { version = "1", optional = true }
 rand_core = "0.6"
 rpassword = "7"

@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+
+{% block content %}
+{% set x = section.extra %}
+<section class="hero">
+  <div class="hero-top">
+    <h1 class="x">{{ section.title }}</h1>
+    <div class="hero-side">
+      <p>{{ x.lede }}</p>
+      <div class="actions">
+        <a class="btn btn-ink" href="{{ config.extra.flasher }}">Install from browser</a>
+        <a class="btn" href="{{ get_url(path='@/docs/_index.md') }}">Manual</a>
+      </div>
+    </div>
+  </div>
+  <figure class="figure">
+    <led-panel mode="cycle" text="{{ x.panel_text }}"></led-panel>
+    <figcaption class="label"><span>{{ x.figure_caption }}</span><span>{{ x.figure_legend }}</span></figcaption>
+  </figure>
+</section>
+
+<section id="functions" class="sec" aria-labelledby="functions-h">
+  <div class="sec-head"><span class="label muted">§ 01</span><h2 id="functions-h">Functions</h2></div>
+  <div>
+    {% for f in x.functions %}
+    <div class="table-row"><strong>{{ f.name }}</strong><span>{{ f.desc }}</span><span class="label">{{ f.tag }}</span></div>
+    {% endfor %}
+  </div>
+</section>
+
+<section id="signals" class="sec" aria-labelledby="signals-h">
+  <div class="sec-head"><span class="label muted">§ 02</span><h2 id="signals-h">Signals</h2></div>
+  <div class="cols">
+    {% for s in x.signals %}
+    <div>
+      <span class="label">{{ s.label }}</span>
+      <p>{{ s.text }}</p>
+      {% if s.code %}<pre>{{ s.code }}</pre>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section id="install" class="sec" aria-labelledby="install-h">
+  <div class="sec-head"><span class="label muted">§ 03</span><h2 id="install-h">Installation</h2></div>
+  <div class="stack">
+    <div class="ways">
+      {% for w in x.install %}
+      <div><span class="big">{{ w.mark }}</span><strong>{{ w.name }}</strong><span>{{ w.text }}</span></div>
+      {% endfor %}
+    </div>
+    <div><a class="btn btn-accent" href="{{ config.extra.flasher }}">Open the installer →</a></div>
+  </div>
+</section>
+
+{% if section.content %}
+<section class="sec">
+  <div></div>
+  <div class="prose">{{ section.content | safe }}</div>
+</section>
+{% endif %}
+{% endblock content %}

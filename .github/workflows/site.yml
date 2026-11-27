@@ -1,0 +1,62 @@
+# magicbar.org: the website (site/, Zola) with the web app (web/) built in at /app/,
+# published to GitHub Pages on every push to main.
+#
+# Once, in the repository's settings: Pages → Source: "GitHub Actions", and the
+# custom domain magicbar.org.
+
+name: Site
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer push waits rather than cancelling one mid-way.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          # The web app is WebAssembly, and carries the firmware (built for the board).
+          targets: wasm32-unknown-unknown, thumbv8m.main-none-eabihf
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            web -> target
+            firmware -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22.2,zola@0.23.6
+      - name: Web app
+        working-directory: web
+        run: trunk build --release --public-url /app/ --dist ../site/static/app
+      - name: Site
+        working-directory: site
+        run: zola build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

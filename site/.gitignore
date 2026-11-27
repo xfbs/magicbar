@@ -1,0 +1,3 @@
+public/
+# The web app (web/), built in by `just site` and CI.
+static/app/

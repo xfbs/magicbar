@@ -43,3 +43,15 @@ cli:
 # The web app: serve it locally (Chrome or Edge, for WebUSB) and open it.
 web:
   cd web && trunk serve --open
+
+# The website (site/, Zola) with the web app built in at /app/: serve it locally.
+site: site-app
+  cd site && zola serve
+
+# Build the website into site/public/, as CI does.
+site-build: site-app
+  cd site && zola build
+
+# The web app, built into the site at /app/.
+site-app:
+  cd web && trunk build --release --public-url /app/ --dist ../site/static/app

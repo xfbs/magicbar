@@ -1,0 +1,25 @@
+base_url = "https://magicbar.org"
+title = "magicbar"
+description = "Firmware for the Pimoroni Galactic Unicorn. A warm clock, a few honest tools, and messages from your calendar and your scripts."
+
+compile_sass = false
+build_search_index = false
+generate_feeds = false
+
+[markdown]
+# No code highlighting: it's off unless configured (Zola 0.23+).
+
+[extra]
+model = "Model MB-1 · firmware"
+github = "https://github.com/xfbs/magicbar"
+# Where the "Install from browser" buttons point: the web app (`web/`), built into
+# the site at /app/.
+flasher = "/app/"
+license = "MIT licence"
+
+nav = [
+  { name = "Functions", url = "/#functions" },
+  { name = "Signals", url = "/#signals" },
+  { name = "Install", url = "/#install" },
+  { name = "Manual", url = "/docs/" },
+]

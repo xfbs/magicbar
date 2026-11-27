@@ -1,0 +1,4 @@
+{# Components, for templates and Markdown pages: {{ <panel text="HELLO" /> }} #}
+
+{# The LED panel (static/js/led-panel.js): mode is "text", "clock" or "cycle". #}
+{% component panel(text="", mode="text") %}<led-panel mode="{{ mode }}" text="{{ text }}"></led-panel>{% endcomponent panel %}

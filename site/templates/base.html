@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ config.title }}{% endblock title %}</title>
+<meta name="description" content="{% block description %}{{ config.description }}{% endblock description %}">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="{{ get_url(path='css/site.css', cachebust=true) }}">
+<script src="{{ get_url(path='js/led-panel.js', cachebust=true) }}" defer></script>
+</head>
+<body>
+<div class="wrap">
+<header class="site-header">
+  <div class="brand">
+    <a href="{{ get_url(path='/') }}">magicbar</a>
+    <span class="label muted">{{ config.extra.model }}</span>
+  </div>
+  <nav class="site-nav label" aria-label="Main">
+    {% for item in config.extra.nav %}<a href="{{ item.url }}">{{ item.name }}</a>{% endfor %}
+    <a href="{{ config.extra.github }}">GitHub</a>
+  </nav>
+</header>
+
+{% block content %}{% endblock content %}
+
+<footer class="site-footer label">
+  <span>magicbar.org · {{ config.extra.license }}</span>
+  <span class="muted">Not affiliated with Pimoroni</span>
+</footer>
+</div>
+</body>
+</html>

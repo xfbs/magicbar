@@ -51,6 +51,20 @@ fall back to the old network.
 Roughly in order, top to bottom. Tick items off here; finished work is described in
 [`docs/`](docs/), and decisions go in the log below.
 
+### 0. The website, releases, the server online (doing now)
+
+- [x] **magicbar.org:** `site/` (Zola 0.23, design "Instrument manual"), the web
+  app built in at `/app/`, published to GitHub Pages by `site.yml` on every push
+  to `main`. `just site` serves it locally
+- [ ] **The panel on the homepage runs the real code:** `core` compiled to
+  WebAssembly behind the existing `<led-panel>`, with clickable A/B/C/D and the
+  keyboard; the JS panel stays as the fallback, a still clock with reduced motion
+- [ ] Self-host the fonts (now from Google Fonts)
+- [ ] **Releases:** see below
+- [ ] **The server at api.magicbar.org** (AlmaLinux 9, x86_64): two channels,
+  stable (port 7700, each release) and nightly (port 7701, each push to `main`),
+  each its own systemd service, data and key; CI deploys over SSH with its own key
+
 ### 1. Shipping: releases, flashing, deploying
 
 - [ ] **Check on the board** what hasn't run there yet: login with a code (ask,
@@ -93,9 +107,9 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
     `picoboot-nusb`; the web interface gets a small WebUSB transport of our own.
     It's async (the CLI drives it with a tiny executor), and its transport must be
     `Send`, which WebUSB futures aren't: wrap them (one thread in the browser)
-- [ ] **Server on magicbar.xfbs.net** (1 GB, 1 core, IPv4): systemd (unit in
+- [ ] **Server on api.magicbar.org** (1 GB, 1 core, IPv4): systemd (unit in
   [`docs/server.md`](docs/server.md)), a test from another network
-- [ ] **Auto-deploy:** CI builds the server and deploys it to magicbar.xfbs.net
+- [ ] **Auto-deploy:** CI builds the server and deploys it to api.magicbar.org
   over SSH on every push to `main` (or every release)
 
 ### 2. Server
@@ -132,9 +146,9 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
   found again without asking. A new board: BOOTSEL. Shares `flash/`
   (`magicbar-flash`) with the CLI; `web/src/boot.rs` is a WebUSB transport for
   `picoboot`
-- [ ] Web app: build it in CI (release, with the size), host it on
-  magicbar.xfbs.net (WebUSB needs HTTPS), timeouts for a boot ROM that stops
-  answering
+- [x] Web app built in CI (release, ~900 KB) and hosted at magicbar.org/app/
+- [ ] Web app: timeouts for a boot ROM that stops answering; routes (`/app/flash/`,
+  later settings and control) as copies of its page, since Pages can't rewrite
 - [ ] **Setup in the browser** over WebUSB, like `magicbar usb setup` (Wi-Fi,
   clock): a board can be set up without installing anything
 

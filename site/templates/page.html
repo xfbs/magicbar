@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+
+{% block title %}{{ page.title }} · {{ config.title }}{% endblock title %}
+
+{% block content %}
+{% set docs = get_section(path=page.ancestors | last) %}
+<div class="docs">
+  <nav class="docs-nav" aria-label="{{ docs.title }}">
+    <a class="label muted" href="{{ docs.permalink }}">{{ docs.title }}</a>
+    <ol>
+      {% for p in docs.pages %}
+      <li><a href="{{ p.permalink }}"{% if p.permalink == page.permalink %} aria-current="page"{% endif %}><span class="label muted">§ {{ loop.index }}</span>{{ p.title }}</a></li>
+      {% endfor %}
+    </ol>
+  </nav>
+  <article class="prose">
+    <h1>{{ page.title }}</h1>
+    {{ page.content | safe }}
+  </article>
+</div>
+{% endblock content %}

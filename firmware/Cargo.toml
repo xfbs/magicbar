@@ -34,6 +34,7 @@ heapless = "0.9"
 cyw43 = "0.7"
 cyw43-pio = "0.10"
 embassy-net = { version = "0.9", features = ["tcp", "udp", "dhcpv4", "dns", "proto-ipv4", "medium-ethernet", "dhcpv4-hostname"] }
+smoltcp = { version = "0.13", default-features = false }
 
 [profile.release]
 debug = 2

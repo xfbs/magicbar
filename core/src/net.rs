@@ -82,6 +82,13 @@ pub struct WifiStatus {
     pub rssi: Option<i16>,
 }
 
+impl WifiStatus {
+    /// Nothing known yet (the chip is starting).
+    pub const fn new() -> Self {
+        Self { state: WifiState::Starting, ssid: Ssid::new(), ip: None, rssi: None }
+    }
+}
+
 /// Pauses between attempts: 1 s, doubling, at most 60 s. Starts over on success.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Backoff {

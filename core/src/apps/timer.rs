@@ -203,7 +203,7 @@ mod tests {
     static CLOCK: WallClock = WallClock::new();
 
     fn ctx(now_ms: u64) -> Ctx<'static> {
-        Ctx { now_ms, clock: &CLOCK }
+        Ctx::new(now_ms, &CLOCK)
     }
 
     fn press(t: &mut Timer, button: Button, press: Press, now: u64) {

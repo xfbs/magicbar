@@ -24,7 +24,7 @@ use galactic_unicorn::pico_synth::Waveform;
 use galactic_unicorn::{AudioInterruptHandler, GalacticUnicorn, HEIGHT, WIDTH};
 use log::info;
 use magicbar_core::app::Manager;
-use magicbar_core::apps::{alarm::Alarm, clock::Clock, life::Life, status::Status, timer::Timer};
+use magicbar_core::apps::{alarm::Alarm, clock::Clock, life::Life, network::Network, status::Status, timer::Timer};
 use magicbar_core::input::{Button, Buttons};
 use magicbar_core::net::{Credentials, Password, Ssid};
 use magicbar_core::persist::{Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY};
@@ -156,9 +156,10 @@ async fn main(spawner: Spawner) {
     let mut alarm = Alarm::new();
     let mut timer = Timer::new();
     let mut status = Status::new();
+    let mut network = Network::new();
     // Not random, but it only seeds the screensaver.
     let mut life = Life::new(Instant::now().as_ticks() as u32);
-    let mut manager = Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut life], Instant::now().as_millis());
+    let mut manager = Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut network, &mut life], Instant::now().as_millis());
     set_clock_from_build_time(&mut manager);
     let loaded = store.load(&mut manager, Instant::now().as_millis()).await;
     info!("settings loaded: {loaded:?}");
@@ -186,6 +187,7 @@ async fn main(spawner: Spawner) {
         // Brightness applies to pixels written after it is set, so before `update`.
         unicorn.set_brightness(manager.brightness());
         unicorn.set_volume(manager.volume());
+        manager.set_wifi(wifi::status());
         manager.render(now_ms, &buttons, &mut fb);
         let Ok(()) = fb.draw_to(&mut graphics);
         unicorn.update(&graphics);

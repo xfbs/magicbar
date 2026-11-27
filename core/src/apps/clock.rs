@@ -125,7 +125,7 @@ mod tests {
 
     fn draw(clock: &mut Clock, wall: &WallClock, now_ms: u64) -> Framebuffer {
         let mut fb = Framebuffer::new();
-        clock.render(&Ctx { now_ms, clock: wall }, &mut fb);
+        clock.render(&Ctx::new(now_ms, wall), &mut fb);
         fb
     }
 
@@ -147,7 +147,7 @@ mod tests {
         let wall = set_clock();
         let mut clock = Clock::new();
         let time = draw(&mut clock, &wall, 0);
-        clock.handle(Event { button: Button::C, press: Press::Short }, &Ctx { now_ms: 0, clock: &wall });
+        clock.handle(Event { button: Button::C, press: Press::Short }, &Ctx::new(0, &wall));
 
         let date = draw(&mut clock, &wall, 0);
         println!("{}", date.to_ascii());

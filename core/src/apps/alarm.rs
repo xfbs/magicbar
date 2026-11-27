@@ -263,7 +263,7 @@ mod tests {
     }
 
     fn ctx(clock: &WallClock, now_ms: u64) -> Ctx<'_> {
-        Ctx { now_ms, clock }
+        Ctx::new(now_ms, clock)
     }
 
     fn on_at_seven() -> Alarm {

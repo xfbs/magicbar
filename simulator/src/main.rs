@@ -7,6 +7,7 @@
 //! | `A` `B` `C` `D` | A, B, C, D    |
 //! | `S`           | sleep           |
 //! | `N`           | (simulator only) a test notification |
+//! | `W`           | (simulator only) next fake Wi-Fi state |
 //! | `+` / `-`     | volume          |
 //! | `Up` / `Down` | brightness      |
 //! | `Esc`         | quits           |
@@ -14,8 +15,9 @@
 use std::time::Instant;
 
 use magicbar_core::app::Manager;
-use magicbar_core::apps::{alarm::Alarm, clock::Clock, life::Life, status::Status, timer::Timer};
+use magicbar_core::apps::{alarm::Alarm, clock::Clock, life::Life, network::Network, status::Status, timer::Timer};
 use magicbar_core::input::{Button, Buttons};
+use magicbar_core::net::{Reason, Ssid, WifiState, WifiStatus};
 use magicbar_core::sound::Player;
 use magicbar_core::{Framebuffer, HEIGHT, Rgb888, RgbColor, WIDTH};
 use minifb::{Key, Window, WindowOptions};
@@ -53,8 +55,9 @@ fn main() {
     let mut alarm = Alarm::new();
     let mut timer = Timer::new();
     let mut status = Status::new();
+    let mut network = Network::new();
     let mut life = Life::new(std::process::id());
-    let mut manager = Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut life], 0);
+    let mut manager = Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut network, &mut life], 0);
     // No audio: notes are printed instead.
     let mut player = Player::new();
     // The Mac's clock and time zone stand in for the CLI / server.
@@ -62,6 +65,7 @@ fn main() {
     manager.clock_mut().set(0, local.timestamp_millis());
     manager.clock_mut().set_utc_offset_min(local.offset().local_minus_utc() / 60);
     let mut notifications = 0;
+    let mut wifi_state = FAKE_WIFI_STATES - 1; // connected
     let mut volume = manager.volume();
     let mut fb = Framebuffer::new();
     let mut pixels = vec![0u32; w * h];
@@ -73,6 +77,11 @@ fn main() {
             println!("{:?} {:?}", event.button, event.press);
             manager.handle(event, now_ms);
         });
+        if window.is_key_pressed(Key::W, minifb::KeyRepeat::No) {
+            wifi_state = (wifi_state + 1) % FAKE_WIFI_STATES;
+            println!("fake wifi: {:?}", fake_wifi(wifi_state).state);
+        }
+        manager.set_wifi(fake_wifi(wifi_state));
         if window.is_key_pressed(Key::N, minifb::KeyRepeat::No) {
             notifications += 1;
             manager.notify(&format!("test notification {notifications}"), Rgb888::new(255, 200, 0));
@@ -89,6 +98,29 @@ fn main() {
         player.poll(now_ms, |play| println!("♪ {} Hz, {} ms (voice {})", play.note.freq_hz, play.note.length_ms, play.voice));
         draw_leds(&fb, manager.brightness(), &mask, &mut pixels);
         window.update_with_buffer(&pixels, w, h).expect("draw window");
+    }
+}
+
+/// How many fake Wi-Fi states `W` cycles through.
+const FAKE_WIFI_STATES: usize = 6;
+
+/// Fake Wi-Fi status number `n`, for trying the Network app.
+fn fake_wifi(n: usize) -> WifiStatus {
+    let ssid = Ssid::try_from("home").unwrap();
+    let state = match n {
+        0 => WifiState::Starting,
+        1 => WifiState::Off,
+        2 => WifiState::Connecting { attempt: 1 },
+        3 => WifiState::Retrying { reason: Reason::try_from("wrong password?").unwrap() },
+        4 => WifiState::Joined,
+        _ => WifiState::Connected,
+    };
+    let connected = state == WifiState::Connected;
+    WifiStatus {
+        ssid: if state == WifiState::Off { Ssid::new() } else { ssid },
+        ip: connected.then_some([192, 168, 2, 204]),
+        rssi: connected.then_some(-54),
+        state,
     }
 }
 

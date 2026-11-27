@@ -313,7 +313,7 @@ driver) on PIO1, DMA channel 3. The chip's own firmware (~230 KiB) is built in.
   set but never read the password). Wi-Fi manager with retry (1 s → 60 s, pure
   logic in `core`). Protocol v4: `magicbar wifi`, `wifi set`, `wifi scan`,
   `wifi forget`, `magicbar setup` (Wi-Fi + time)
-- [ ] **3c Network app:** shows Wi-Fi state, network, IP, signal; later the server
+- [x] **3c Network app:** shows Wi-Fi state, network, IP, signal; later the server
   connection. Status is plain data in `core`, filled in by the firmware
 - [ ] **3d Network time:** SNTP (`pool.ntp.org`) once connected, as an interim
   until the server provides time (plain NTP can be spoofed on the LAN)

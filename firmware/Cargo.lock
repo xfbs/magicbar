@@ -1076,6 +1076,7 @@ dependencies = [
  "magicbar-core",
  "magicbar-protocol",
  "pico-graphics",
+ "smoltcp",
  "static_cell",
 ]
 

@@ -29,7 +29,7 @@ use embassy_rp::pio::Pio;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use log::{info, warn};
 use magicbar_core::net::{Backoff, Credentials, Reason, Ssid, WifiState, WifiStatus};
 use static_cell::StaticCell;
@@ -38,6 +38,9 @@ use crate::Irqs;
 
 /// Name the board gives itself in DHCP (shows up in the router's client list).
 const HOSTNAME: &str = "magicbar";
+/// Seconds before resending an unanswered DHCP DISCOVER or first REQUEST
+/// (smoltcp's defaults: 10 and 5).
+const DHCP_RETRY_S: u64 = 2;
 /// How long the link may take to come up after a join.
 const LINK_UP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often to refresh the signal strength while connected.
@@ -179,6 +182,10 @@ pub async fn wifi_task(spawner: Spawner, p: Peripherals) -> ! {
 
     let mut dhcp = DhcpConfig::default();
     dhcp.hostname = heapless::String::try_from(HOSTNAME).ok();
+    // The first DISCOVER often goes out a moment before the network passes broadcasts
+    // and is lost; the default 10 s before retrying made getting an address take ~11 s.
+    dhcp.retry_config.discover_timeout = smoltcp::time::Duration::from_secs(DHCP_RETRY_S);
+    dhcp.retry_config.initial_request_timeout = smoltcp::time::Duration::from_secs(DHCP_RETRY_S);
     static RESOURCES: StaticCell<StackResources<4>> = StaticCell::new();
     let (stack, runner) = embassy_net::new(
         net_device,
@@ -220,11 +227,13 @@ async fn run(control: &mut cyw43::Control<'static>, stack: Stack<'static>) -> ! 
         });
         let options = if creds.is_open() { JoinOptions::new_open() } else { JoinOptions::new(creds.password.as_bytes()) };
 
+        let started = Instant::now();
         let next = match control.join(&creds.ssid, options).await {
             Ok(()) => {
+                info!("joined after {} ms", started.elapsed().as_millis());
                 backoff.reset();
                 attempt = 0;
-                connected(control, stack).await
+                connected(control, stack, started).await
             }
             Err(e) => {
                 let pause = backoff.next_pause_s();
@@ -258,12 +267,14 @@ async fn run(control: &mut cyw43::Control<'static>, stack: Stack<'static>) -> ! 
 
 /// Joined: wait for the link and an address, keep the status fresh, until the link
 /// drops (`None`; the network is left, ready to join again) or a command arrives.
-async fn connected(control: &mut cyw43::Control<'static>, stack: Stack<'static>) -> Option<Command> {
+///
+/// `started` is when joining began, for the timings in the log.
+async fn connected(control: &mut cyw43::Control<'static>, stack: Stack<'static>, started: Instant) -> Option<Command> {
     update(|s| s.state = WifiState::Joined);
     // The stack learns about the link a moment after the join returns. Watching for
     // "link down" before it has seen "up" would fire at once.
     match select3(stack.wait_link_up(), COMMANDS.receive(), Timer::after(LINK_UP_TIMEOUT)).await {
-        Either3::First(()) => {}
+        Either3::First(()) => info!("link up after {} ms", started.elapsed().as_millis()),
         Either3::Second(command) => return Some(command),
         Either3::Third(()) => {
             warn!("joined, but the link didn't come up");
@@ -282,7 +293,8 @@ async fn connected(control: &mut cyw43::Control<'static>, stack: Stack<'static>)
         let waiting_for_address = async {
             if config.is_none() {
                 stack.wait_config_up().await;
-                info!("wifi connected: {:?}", stack.config_v4().map(|c| c.address));
+                let address = stack.config_v4().map(|c| c.address);
+                info!("wifi connected after {} ms: {address:?}", started.elapsed().as_millis());
             } else {
                 core::future::pending::<()>().await;
             }

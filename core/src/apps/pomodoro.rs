@@ -33,6 +33,10 @@ use crate::{Framebuffer, Rgb888, WIDTH};
 const PAUSE_PULSE_MS: u64 = 1000;
 /// How dim the paused digits get (255 = full): they stay readable.
 const PAUSE_LOW: u8 = 128;
+/// One breath of the current round's dot during a work session…
+const BREATH_MS: u64 = 2000;
+/// …down to this (255 = full). Paused, it stays where it is.
+const BREATH_LOW: u8 = 128;
 const WORK_COLOR: Rgb888 = Rgb888::new(255, 60, 40); // tomato
 const SHORT_COLOR: Rgb888 = Rgb888::new(0, 200, 60);
 const LONG_COLOR: Rgb888 = Rgb888::new(40, 120, 255);
@@ -312,16 +316,26 @@ impl App for Pomodoro {
             countdown::draw_bar(left, self.duration_ms(self.phase), countdown::dim(color), fb);
         }
 
-        // Rounds along the top row: done ones lit, the current work session blinking.
+        // Rounds along the top row: done ones lit, the current work session's
+        // breathing, the rest grey.
         let n = usize::from(self.rounds);
         let x0 = (WIDTH - (2 * n - 1)) / 2;
+        let done = usize::from(self.done);
         for i in 0..n {
-            let lit = i < usize::from(self.done)
-                || (i == usize::from(self.done)
-                    && self.phase == Phase::Work
-                    && matches!(self.run, Run::Running { .. })
-                    && now % 1000 < 500);
-            let c = if lit { WORK_COLOR } else { DOT_OFF };
+            let c = match (i.cmp(&done), self.phase, self.run) {
+                (core::cmp::Ordering::Less, _, _) => WORK_COLOR,
+                (
+                    core::cmp::Ordering::Equal,
+                    Phase::Work,
+                    Run::Running { .. } | Run::Paused { .. },
+                ) => {
+                    // By how far into the session it is: from full at the start, and
+                    // standing still while paused, so pausing and resuming never jump.
+                    let into = self.duration_ms(Phase::Work).saturating_sub(left);
+                    effects::scaled(WORK_COLOR, effects::pulse(into, BREATH_MS, BREATH_LOW))
+                }
+                _ => DOT_OFF,
+            };
             let Ok(()) = Pixel(Point::new((x0 + 2 * i) as i32, 0), c).draw(fb);
         }
         // Digits fade out as they change; so does the bar as it shrinks.
@@ -506,10 +520,42 @@ mod tests {
         p.done = 2;
         tap(&mut p, Button::C, 0);
         let mut fb = Framebuffer::new();
-        p.render(&ctx(5 * 60_000 + 100), &mut fb); // 20 min left, dot blinking on
+        p.render(&ctx(5 * 60_000 + 100), &mut fb); // 20 min left
         println!("{}", fb.to_ascii());
         let x0 = (WIDTH - 7) / 2;
-        let dots: Vec<bool> = (0..4).map(|i| fb.pixel(x0 + 2 * i, 0) == WORK_COLOR).collect();
+        let dots: Vec<bool> = (0..4).map(|i| fb.pixel(x0 + 2 * i, 0) != DOT_OFF).collect();
         assert_eq!(dots, [true, true, true, false], "2 done + the current one");
+    }
+
+    #[test]
+    fn the_current_dot_breathes_and_freezes_when_paused() {
+        use embedded_graphics::pixelcolor::RgbColor;
+        let mut p = Pomodoro::new();
+        tap(&mut p, Button::C, 0); // work session 1: its dot is the first
+        let x0 = (WIDTH - 7) / 2;
+        let dot = |p: &mut Pomodoro, now: u64| {
+            let mut fb = Framebuffer::new();
+            p.render(&ctx(now), &mut fb);
+            fb.pixel(x0, 0).r()
+        };
+        let levels: Vec<u8> = (0..=BREATH_MS).step_by(16).map(|t| dot(&mut p, t)).collect();
+        let (first, middle) = (levels[0], levels[levels.len() / 2]);
+        assert_eq!(first, WORK_COLOR.r(), "full as the session starts");
+        let low = effects::scaled(WORK_COLOR, BREATH_LOW).r();
+        assert!(middle.abs_diff(low) <= 2, "down to {low} half way: {middle}");
+        let biggest_step = levels.windows(2).map(|w| w[0].abs_diff(w[1])).max().unwrap();
+        assert!(biggest_step <= 12, "slow and smooth: {levels:?}");
+
+        // Paused part-way through a breath: it stays exactly there…
+        let before = dot(&mut p, BREATH_MS + 300);
+        tap(&mut p, Button::C, BREATH_MS + 300);
+        let paused = dot(&mut p, BREATH_MS + 300);
+        assert_eq!(paused, before, "no jump on pause");
+        assert_eq!(dot(&mut p, BREATH_MS + 5000), paused, "still while paused");
+        // …and carries on from there.
+        tap(&mut p, Button::C, BREATH_MS + 6000);
+        let resumed = dot(&mut p, BREATH_MS + 6000);
+        assert_eq!(resumed, paused, "no jump on resume");
+        assert_ne!(dot(&mut p, BREATH_MS + 6200), resumed, "breathing again");
     }
 }

@@ -155,8 +155,11 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
   - [x] Pulses instead of blinks (100 ↔ 50 %, `effects::PULSE_*`): the clock's
     `--:--`, the field being edited in the menu, the Network app's server icon;
     a ripple through its Wi-Fi bars. (Status slots: left until it has real data)
-  - [ ] The hold bar grows smoothly (its leading pixel lights gradually)
-  - [ ] The Timer's and Pomodoro's bars shrink smoothly (the end pixel dims)
+  - [x] The hold bar grows smoothly (its leading pixel lights gradually)
+  - [x] The Timer's and Pomodoro's bars shrink smoothly (the end pixel dims)
+  - [x] Apps crossfade when their state changes (Pomodoro reset / skip / next
+    phase, Timer start / reset / finish / editor, Alarm on / off); waiting
+    Pomodoro and Alarm (off) show the time at full
   - [ ] Later: app switching slides up and down (instead of left and right), and
     moving through the menu slides left and right (instead of crossfading)
 - [ ] System notifications (e.g. `NEW WIFI FAILED`) go away by themselves

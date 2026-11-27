@@ -1,6 +1,6 @@
 //! Alarm: one daily alarm, with snooze.
 //!
-//! Settings (menu): `ON`, `TIME`, `DAYS` (daily / weekdays / weekends), `SNOOZE`
+//! Settings (menu): `ACTIVE`, `TIME`, `DAYS` (daily / weekdays / weekends), `SNOOZE`
 //! (minutes).
 //!
 //! **Hold C stops the alarm**, ringing or snoozed. Short presses can't, so a sleepy
@@ -20,7 +20,7 @@
 use embedded_graphics::prelude::*;
 
 use crate::app::{App, Ctx};
-use crate::effects::Afterglow;
+use crate::effects::{Afterglow, Crossfade};
 use crate::input::{Button, Event, Press};
 use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::text;
@@ -79,6 +79,7 @@ pub struct Alarm {
     /// The local day (days since 1970) it last went off, so it rings once a day.
     last_rang_day: Option<i64>,
     glow: Afterglow,
+    fade: Crossfade,
 }
 
 impl Default for Alarm {
@@ -99,6 +100,7 @@ impl Alarm {
             state: State::Waiting,
             last_rang_day: None,
             glow: Afterglow::new(),
+            fade: Crossfade::new(),
         }
     }
 
@@ -119,7 +121,7 @@ impl Alarm {
 }
 
 const SETTINGS: &[Setting] = &[
-    Setting { label: "ON", kind: Kind::Toggle },
+    Setting { label: "ACTIVE", kind: Kind::Toggle },
     Setting { label: "TIME", kind: Kind::Time },
     Setting { label: "DAYS", kind: Kind::Choice(&["DAILY", "WKDAY", "WKEND"]) },
     Setting {
@@ -185,6 +187,9 @@ impl App for Alarm {
         let press = (self.state, event.button, event.press);
         match press {
             (State::Ringing { .. } | State::Snoozed { .. }, Button::C, Press::Long) => {
+                if matches!(self.state, State::Snoozed { .. }) {
+                    self.fade.start(ctx.now_ms); // from the countdown back to the alarm
+                }
                 self.state = State::Waiting
             }
             (
@@ -192,7 +197,10 @@ impl App for Alarm {
                 Button::A | Button::B | Button::C | Button::D | Button::Sleep,
                 Press::Short,
             ) => self.snooze(ctx.now_ms),
-            (State::Waiting, Button::C, Press::Short) => self.on = !self.on,
+            (State::Waiting, Button::C, Press::Short) => {
+                self.on = !self.on;
+                self.fade.start(ctx.now_ms);
+            }
             _ => {}
         }
     }
@@ -237,8 +245,8 @@ impl App for Alarm {
                 let Ok(()) = text::draw_digit_groups(&[&mm, &ss], SNOOZE_COLOR, fb);
             }
             State::Waiting => {
-                let color = if self.on { ON_COLOR } else { OFF_COLOR };
-                let Ok(()) = text::draw_digit_groups(&[&h, &m], color, fb);
+                // The time at full either way; the days below show whether it's on.
+                let Ok(()) = text::draw_digit_groups(&[&h, &m], ON_COLOR, fb);
                 // Monday..Sunday along the bottom row.
                 let x0 = (WIDTH - 13) / 2;
                 for day in 0..7u8 {
@@ -250,8 +258,10 @@ impl App for Alarm {
                 }
             }
         }
-        // The snooze countdown's digits fade out as they change.
+        // The snooze countdown's digits fade out as they change; turning it on or off
+        // crossfades.
         self.glow.apply(now, fb);
+        self.fade.apply(now, fb);
     }
 }
 
@@ -436,6 +446,24 @@ mod tests {
         a.glow.reset();
         let fresh = draw(&mut a, 1316);
         assert!(changed.lit_count() > fresh.lit_count(), "the old digits still glow");
+    }
+
+    #[test]
+    fn off_shows_the_time_at_full_and_turning_on_crossfades() {
+        let at = clock_at(0, 6, 0);
+        let mut a = Alarm::new(); // off
+        let draw = |a: &mut Alarm, now: u64| {
+            let mut fb = Framebuffer::new();
+            a.render(&ctx(&at, now), &mut fb);
+            fb
+        };
+        let off = draw(&mut a, 0);
+        assert!(off.pixels().iter().flatten().any(|&p| p == ON_COLOR), "the time at full");
+        press(&mut a, Button::C, Press::Short, &at, 1000);
+        assert!(a.on);
+        assert_eq!(draw(&mut a, 1000), off, "off first…");
+        let on = draw(&mut a, 1000 + crate::effects::CROSSFADE_MS);
+        assert_ne!(on, off, "…then on (the days lit)");
     }
 
     #[test]

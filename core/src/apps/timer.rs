@@ -11,7 +11,7 @@
 
 use crate::app::{Alert, App, Ctx};
 use crate::apps::countdown;
-use crate::effects::{self, Afterglow};
+use crate::effects::{self, Afterglow, Crossfade};
 use crate::input::{Button, Event, Press};
 use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::sound::Sound;
@@ -54,6 +54,7 @@ pub struct Timer {
     minutes: u32,
     state: State,
     glow: Afterglow,
+    fade: Crossfade,
 }
 
 impl Default for Timer {
@@ -65,7 +66,12 @@ impl Default for Timer {
 impl Timer {
     /// Stopped, set to 5 minutes.
     pub fn new() -> Self {
-        Self { minutes: DEFAULT_MIN, state: State::Stopped, glow: Afterglow::new() }
+        Self {
+            minutes: DEFAULT_MIN,
+            state: State::Stopped,
+            glow: Afterglow::new(),
+            fade: Crossfade::new(),
+        }
     }
 
     fn duration_ms(&self) -> u64 {
@@ -130,6 +136,7 @@ impl App for Timer {
 
     fn handle(&mut self, event: Event, ctx: &Ctx) {
         let now = ctx.now_ms;
+        let before = self.state;
         self.state = match (self.state, event.button, event.press) {
             (State::Stopped, Button::C, Press::Short) => {
                 State::Running { ends_ms: now + self.duration_ms() }
@@ -162,12 +169,24 @@ impl App for Timer {
 
             (state, _, _) => state,
         };
+        // A new kind of state crossfades in; pausing and resuming don't (the digits
+        // pulse), nor do the minutes changing while editing (they're live).
+        let quiet = matches!(
+            (before, self.state),
+            (State::Running { .. }, State::Paused { .. })
+                | (State::Paused { .. }, State::Running { .. })
+                | (State::Editing { .. }, State::Editing { .. })
+        );
+        if core::mem::discriminant(&before) != core::mem::discriminant(&self.state) && !quiet {
+            self.fade.start(now);
+        }
     }
 
     fn tick(&mut self, ctx: &Ctx) -> Option<Alert> {
         match self.state {
             State::Running { ends_ms } if ctx.now_ms >= ends_ms => {
                 self.state = State::Stopped;
+                self.fade.start(ctx.now_ms);
                 Some(Alert {
                     repeat: true,
                     passing: false,
@@ -205,6 +224,7 @@ impl App for Timer {
         } else {
             self.glow.apply(now, fb);
         }
+        self.fade.apply(now, fb);
     }
 }
 

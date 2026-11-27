@@ -5,6 +5,10 @@
 //! - [`pulse`]: a brightness that falls and rises smoothly, e.g. for something paused
 //! - [`mix`]: a colour part-way between two, for crossfades
 //! - [`ease`]: a gentle start and a gentle arrival (smoothstep), for any of these
+//! - [`draw_bar`]: a bar along a row whose end pixel lights partly, so it grows and
+//!   shrinks smoothly
+//! - [`Crossfade`]: an app's screen blending from how it looked to how it looks now,
+//!   when its state changes (e.g. a reset)
 
 use embedded_graphics::pixelcolor::RgbColor;
 
@@ -57,6 +61,45 @@ const fn per_ms(half_life: u64) -> u64 {
         if power > 1 << 15 { hi = mid } else { lo = mid }
     }
     hi
+}
+
+/// How long an app's [`Crossfade`] takes.
+pub const CROSSFADE_MS: u64 = 200;
+
+/// An app's screen blending over [`CROSSFADE_MS`] from how it looked to how it looks
+/// now, when its state changes (a reset, a new phase): call [`start`](Self::start)
+/// then, and pass every frame through [`apply`](Self::apply).
+#[derive(Clone, Debug, Default)]
+pub struct Crossfade {
+    /// The frame shown last.
+    last: Framebuffer,
+    /// The frame it's blending from, and since when.
+    from: Option<(Framebuffer, u64)>,
+}
+
+impl Crossfade {
+    /// Nothing to blend.
+    pub fn new() -> Self {
+        Self { last: Framebuffer::new(), from: None }
+    }
+
+    /// The state just changed: blend from the last frame shown.
+    pub fn start(&mut self, now_ms: u64) {
+        self.from = Some((self.last.clone(), now_ms));
+    }
+
+    /// Blend `fb` (what the app drew at `now_ms`) while a crossfade is under way.
+    pub fn apply(&mut self, now_ms: u64, fb: &mut Framebuffer) {
+        if let Some((from, since)) = &self.from {
+            let into = now_ms.saturating_sub(*since);
+            if into >= CROSSFADE_MS {
+                self.from = None;
+            } else {
+                *fb = mix_frames(from, fb, ease((into * 256 / CROSSFADE_MS) as u16));
+            }
+        }
+        self.last.clone_from(fb);
+    }
 }
 
 /// Pixels that go dark fade out like a phosphor screen (see [`HALF_LIFE_MS`]) and
@@ -164,6 +207,21 @@ pub fn mix_frames(from: &Framebuffer, to: &Framebuffer, t: u16) -> Framebuffer {
     out
 }
 
+/// A bar from the left along `row`, `length` long in 1/256ths of a pixel: whole
+/// pixels lit, and the next one at the brightness of what's left over. As the length
+/// changes, that pixel brightens or dims steadily instead of jumping.
+pub fn draw_bar(row: usize, length: u64, color: Rgb888, fb: &mut Framebuffer) {
+    let length = length.min(WIDTH as u64 * 256);
+    let whole = (length / 256) as usize;
+    for x in 0..whole {
+        fb.set(x, row, color);
+    }
+    let part = (length % 256) as u8;
+    if part > 0 && whole < WIDTH {
+        fb.set(whole, row, scale(color, part));
+    }
+}
+
 /// `color` at `level`/255 of its brightness.
 pub fn scaled(color: Rgb888, level: u8) -> Rgb888 {
     scale(color, level)
@@ -208,6 +266,41 @@ mod tests {
         assert_eq!((ease(0), ease(128), ease(256)), (0, 128, 256));
         assert!(ease(16) < 16 && ease(240) > 240, "slow at both ends");
         assert!((0..256).all(|t| ease(t) <= ease(t + 1)), "never goes back");
+    }
+
+    #[test]
+    fn crossfade_blends_from_the_last_frame() {
+        let (mut old, mut new) = (Framebuffer::new(), Framebuffer::new());
+        old.set(0, 0, WARM);
+        new.set(1, 0, WARM);
+        let mut c = Crossfade::new();
+        let mut fb = old.clone();
+        c.apply(0, &mut fb);
+        c.start(100);
+        let mut fb = new.clone();
+        c.apply(100, &mut fb);
+        assert_eq!(fb, old, "the old frame first");
+        let mut fb = new.clone();
+        c.apply(100 + CROSSFADE_MS / 2, &mut fb);
+        assert!(fb.pixel(0, 0) != BLACK && fb.pixel(1, 0) != BLACK, "both, half way");
+        let mut fb = new.clone();
+        c.apply(100 + CROSSFADE_MS, &mut fb);
+        assert_eq!(fb, new, "then the new one");
+    }
+
+    #[test]
+    fn bars_end_in_a_partly_lit_pixel() {
+        let row = |length: u64| {
+            let mut fb = Framebuffer::new();
+            draw_bar(10, length, WARM, &mut fb);
+            (0..WIDTH).map(|x| fb.pixel(x, 10)).collect::<Vec<_>>()
+        };
+        let half_way = row(3 * 256 + 128);
+        assert_eq!(&half_way[..3], [WARM; 3]);
+        assert_eq!(half_way[3], scale(WARM, 128), "the fourth pixel half lit");
+        assert_eq!(half_way[4], BLACK);
+        assert_eq!(row(0).iter().filter(|&&c| c != BLACK).count(), 0);
+        assert_eq!(row(u64::MAX), vec![WARM; WIDTH], "never past the edge");
     }
 
     #[test]

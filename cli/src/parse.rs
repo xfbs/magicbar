@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn toggles() {
-        let s = setting("ALARM", "ON", Kind::Toggle);
+        let s = setting("ALARM", "ACTIVE", Kind::Toggle);
         assert_eq!(value("On", &s).unwrap(), Value::Toggle(true));
         assert_eq!(value("false", &s).unwrap(), Value::Toggle(false));
         assert!(value("maybe", &s).is_err());

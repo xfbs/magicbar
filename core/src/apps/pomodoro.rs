@@ -23,7 +23,7 @@ use embedded_graphics::prelude::*;
 
 use crate::app::{Alert, App, Ctx};
 use crate::apps::countdown;
-use crate::effects::{self, Afterglow};
+use crate::effects::{self, Afterglow, Crossfade};
 use crate::input::{Button, Event, Press};
 use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::sound::Sound;
@@ -111,6 +111,7 @@ pub struct Pomodoro {
     rounds: u8,
     auto: Auto,
     glow: Afterglow,
+    fade: Crossfade,
 }
 
 impl Default for Pomodoro {
@@ -132,6 +133,7 @@ impl Pomodoro {
             rounds: 4,
             auto: Auto::Breaks,
             glow: Afterglow::new(),
+            fade: Crossfade::new(),
         }
     }
 
@@ -154,6 +156,7 @@ impl Pomodoro {
 
     /// Move to the next phase, counting a finished work session. Starts it if `start`.
     fn advance(&mut self, now_ms: u64, start: bool) {
+        self.fade.start(now_ms);
         self.phase = match self.phase {
             Phase::Work => {
                 self.done = self.done.saturating_add(1);
@@ -236,6 +239,20 @@ impl Settings for Pomodoro {
     }
 }
 
+/// Which kind of `Run`: 0 idle, 1 running, 2 paused.
+fn run_kind(run: Run) -> u8 {
+    match run {
+        Run::Idle => 0,
+        Run::Running { .. } => 1,
+        Run::Paused { .. } => 2,
+    }
+}
+
+/// Between running and paused: the digits' pulse shows it, no crossfade.
+fn pause_or_resume(before: u8, after: u8) -> bool {
+    matches!((before, after), (1, 2) | (2, 1))
+}
+
 impl App for Pomodoro {
     fn name(&self) -> &str {
         "POMODORO"
@@ -251,6 +268,7 @@ impl App for Pomodoro {
 
     fn handle(&mut self, event: Event, ctx: &Ctx) {
         let now = ctx.now_ms;
+        let before = (self.phase, self.done, run_kind(self.run));
         match (event.button, event.press, self.run) {
             (Button::C, Press::Short, Run::Idle) => {
                 self.run = Run::Running { ends_ms: now + self.duration_ms(self.phase) };
@@ -267,6 +285,11 @@ impl App for Pomodoro {
             // Skipping keeps going if it was going; a skipped phase counts as done.
             (Button::D, Press::Short, run) => self.advance(now, run != Run::Idle),
             _ => {}
+        }
+        // A new state crossfades in; pausing and resuming don't (the digits pulse).
+        let after = (self.phase, self.done, run_kind(self.run));
+        if after != before && !pause_or_resume(before.2, after.2) {
+            self.fade.start(now);
         }
     }
 
@@ -299,8 +322,8 @@ impl App for Pomodoro {
         let left = self.left_ms(now);
 
         let (digits, visible) = match self.run {
-            // Not started: dim, so it's clear nothing is counting.
-            Run::Idle => (countdown::dim(color), true),
+            // Not started: at full; the missing bar shows nothing is counting.
+            Run::Idle => (color, true),
             // Paused: the digits pulse, dimming to half and back.
             Run::Paused { since_ms, .. } => (
                 effects::scaled(color, effects::pulse(now - since_ms, PAUSE_PULSE_MS, PAUSE_LOW)),
@@ -337,8 +360,9 @@ impl App for Pomodoro {
             };
             let Ok(()) = Pixel(Point::new((x0 + 2 * i) as i32, 0), c).draw(fb);
         }
-        // Digits fade out as they change; so does the bar as it shrinks.
+        // Digits fade out as they change; a new state crossfades in.
         self.glow.apply(now, fb);
+        self.fade.apply(now, fb);
     }
 }
 
@@ -527,6 +551,31 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_crossfades() {
+        let mut p = Pomodoro::new();
+        let draw = |p: &mut Pomodoro, now: u64| {
+            let mut fb = Framebuffer::new();
+            p.render(&ctx(now), &mut fb);
+            fb
+        };
+        tap(&mut p, Button::C, 0);
+        let mut t = 0;
+        while t <= 60_000 {
+            draw(&mut p, t);
+            t += 1000;
+        }
+        let running = draw(&mut p, 60_016); // 24:00, bar a little shorter
+        p.handle(Event { button: Button::C, press: Press::Long }, &ctx(60_032));
+        assert_eq!(p.run, Run::Idle);
+        assert_eq!(draw(&mut p, 60_032), running, "the running screen first…");
+        let half = draw(&mut p, 60_032 + effects::CROSSFADE_MS / 2);
+        let after = draw(&mut p, 60_032 + effects::CROSSFADE_MS + 400);
+        assert!(half != running && half != after, "…a blend…");
+        let mut fresh = Pomodoro::new();
+        assert_eq!(after, draw(&mut fresh, 60_032 + effects::CROSSFADE_MS + 400), "…then idle");
+    }
+
+    #[test]
     fn the_current_dot_breathes_and_freezes_when_paused() {
         use embedded_graphics::pixelcolor::RgbColor;
         let mut p = Pomodoro::new();
@@ -537,9 +586,11 @@ mod tests {
             p.render(&ctx(now), &mut fb);
             fb.pixel(x0, 0).r()
         };
-        let levels: Vec<u8> = (0..=BREATH_MS).step_by(16).map(|t| dot(&mut p, t)).collect();
-        let (first, middle) = (levels[0], levels[levels.len() / 2]);
-        assert_eq!(first, WORK_COLOR.r(), "full as the session starts");
+        // After the start's crossfade, a whole breath: down, and full again.
+        let start = effects::CROSSFADE_MS;
+        let levels: Vec<u8> = (start..=BREATH_MS).step_by(16).map(|t| dot(&mut p, t)).collect();
+        let middle = dot(&mut p, BREATH_MS / 2);
+        assert_eq!(dot(&mut p, BREATH_MS), WORK_COLOR.r(), "full at the start of each breath");
         let low = effects::scaled(WORK_COLOR, BREATH_LOW).r();
         assert!(middle.abs_diff(low) <= 2, "down to {low} half way: {middle}");
         let biggest_step = levels.windows(2).map(|w| w[0].abs_diff(w[1])).max().unwrap();

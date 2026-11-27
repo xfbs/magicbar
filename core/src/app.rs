@@ -33,7 +33,7 @@
 //! - **SLEEP** turns the display off. While it is off, the first press of any button
 //!   only wakes it, and an alert wakes it by itself
 
-use embedded_graphics::{prelude::*, primitives::Rectangle};
+use embedded_graphics::prelude::*;
 
 use crate::effects;
 use crate::input::{Button, Buttons, Event, Press};
@@ -1125,9 +1125,8 @@ fn draw_hold_bar(progress: u32, fb: &mut Framebuffer) {
     if progress < HOLD_BAR_MIN {
         return;
     }
-    let width = (progress.min(256) as usize * WIDTH).div_ceil(256);
-    let bar = Rectangle::new(Point::new(0, HEIGHT as i32 - 1), Size::new(width as u32, 1));
-    let Ok(()) = fb.fill_solid(&bar, Rgb888::WHITE);
+    // Grows smoothly: its end pixel brightens as the hold goes on.
+    effects::draw_bar(HEIGHT - 1, u64::from(progress.min(256)) * WIDTH as u64, Rgb888::WHITE, fb);
 }
 
 #[cfg(test)]

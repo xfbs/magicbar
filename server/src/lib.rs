@@ -17,6 +17,9 @@
 //!   when a device has none (or asks for a new one). Only a keyed hash is kept
 //!   (BLAKE2b, with a key derived from the server's secret): `codes.json` alone isn't
 //!   enough to work codes out. A device not seen for 90 days loses its code
+//! - **Limits per address** (an IPv4 address, or an IPv6 /64): 32 connections open at
+//!   once, 5 new devices an hour (devices already known don't count), 10 failed
+//!   logins a minute
 //!
 //! Files in the data directory: `server.key` (secret, made on first start),
 //! `logins.json`, `codes.json`.
@@ -57,6 +60,10 @@ pub const LOGIN_EXPIRY: Duration = Duration::from_secs(30 * 24 * 3600);
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(125);
 /// Failed logins (any reason) allowed per address per minute (IPv6: per /64).
 pub const LOGIN_TRIES_PER_IP_PER_MINUTE: usize = 10;
+/// Devices the server hasn't seen before, allowed per address per hour (IPv6: per /64).
+pub const NEW_DEVICES_PER_IP_PER_HOUR: usize = 5;
+/// Connections open at once per address (IPv6: per /64).
+pub const CONNECTIONS_PER_IP: usize = 32;
 /// A CLI connection with nothing to say for this long is closed.
 pub const CLI_IDLE: Duration = Duration::from_secs(300);
 /// A device not seen for this long loses its login code.
@@ -99,6 +106,10 @@ pub struct Server {
     codes: Mutex<Codes>,
     /// Recent failed logins, per address (IPv6: per /64, see [`ip_bucket`]).
     failed_by_ip: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+    /// New devices admitted lately, per address: when, and which.
+    new_devices_by_ip: Mutex<HashMap<IpAddr, Vec<(Instant, Key)>>>,
+    /// Open connections, per address.
+    connections_by_ip: Mutex<HashMap<IpAddr, usize>>,
     /// Key for hashing login codes, derived from `secret`.
     code_key: [u8; 64],
     /// How long a CLI waits for a device's answer ([`ANSWER_TIMEOUT`]).
@@ -122,6 +133,8 @@ impl Server {
             logins: Mutex::new(logins),
             codes: Mutex::new(codes),
             failed_by_ip: Mutex::default(),
+            new_devices_by_ip: Mutex::default(),
+            connections_by_ip: Mutex::default(),
             code_key: derive_code_key(&secret),
             answer_timeout: ANSWER_TIMEOUT,
         })
@@ -161,8 +174,13 @@ impl Server {
         });
         loop {
             let (stream, addr) = listener.accept().await?;
+            let Some(slot) = Slot::take(&self, addr.ip()) else {
+                log(&format!("{addr}: too many connections from there"));
+                continue; // dropping the stream closes it
+            };
             let server = self.clone();
             tokio::spawn(async move {
+                let _slot = slot; // given back when the connection ends
                 if let Err(e) = server.handle(stream, addr).await {
                     log(&format!("{addr}: {e:#}"));
                 }
@@ -200,6 +218,10 @@ impl Server {
         device: Key,
     ) -> Result<()> {
         let fp = fingerprint(&device);
+        let known = self.codes.lock().unwrap().knows(&device);
+        if !known && !self.admit_new_device(addr.ip(), &device) {
+            bail!("device {fp}: too many new devices from there lately");
+        }
         let (jobs_tx, mut jobs) = mpsc::channel::<Job>(8);
         let (confirms_tx, mut confirms) = mpsc::channel::<Confirm>(4);
         let handle = DeviceHandle { jobs: jobs_tx.clone(), confirms: confirms_tx };
@@ -459,6 +481,22 @@ impl Server {
         Ok(gone)
     }
 
+    /// Whether a device never seen before may connect from `ip`. The same one trying
+    /// again doesn't count twice.
+    fn admit_new_device(&self, ip: IpAddr, device: &Key) -> bool {
+        let mut admitted = self.new_devices_by_ip.lock().unwrap();
+        let recent = admitted.entry(ip_bucket(ip)).or_default();
+        recent.retain(|(t, _)| t.elapsed() < Duration::from_secs(3600));
+        if recent.iter().any(|(_, d)| d == device) {
+            return true;
+        }
+        if recent.len() >= NEW_DEVICES_PER_IP_PER_HOUR {
+            return false;
+        }
+        recent.push((Instant::now(), *device));
+        true
+    }
+
     /// Whether `ip` has failed to log in too often lately.
     fn ip_blocked(&self, ip: IpAddr) -> bool {
         let ip = ip_bucket(ip);
@@ -536,6 +574,38 @@ fn random_code() -> Result<String> {
     getrandom::fill(&mut bytes).map_err(|e| anyhow!("no randomness: {e}"))?;
     // 32 characters: 5 bits each, so every character is equally likely.
     Ok(bytes.iter().map(|b| char::from(CODE_ALPHABET[usize::from(b & 31)])).collect())
+}
+
+/// One of an address's [`CONNECTIONS_PER_IP`] connections, given back when dropped.
+struct Slot {
+    server: Arc<Server>,
+    ip: IpAddr,
+}
+
+impl Slot {
+    /// A connection slot for `ip`, if it has any left.
+    fn take(server: &Arc<Server>, ip: IpAddr) -> Option<Self> {
+        let ip = ip_bucket(ip);
+        let mut open = server.connections_by_ip.lock().unwrap();
+        let count = open.entry(ip).or_default();
+        if *count >= CONNECTIONS_PER_IP {
+            return None;
+        }
+        *count += 1;
+        Some(Self { server: server.clone(), ip })
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut open = self.server.connections_by_ip.lock().unwrap();
+        if let Some(count) = open.get_mut(&self.ip) {
+            *count -= 1;
+            if *count == 0 {
+                open.remove(&self.ip);
+            }
+        }
+    }
 }
 
 /// The key for hashing login codes: from the server's secret, for this use only.
@@ -617,6 +687,11 @@ impl Codes {
         std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
+    }
+
+    /// Whether the server has seen `device` before.
+    fn knows(&self, device: &Key) -> bool {
+        self.by_device.contains_key(&hex(device))
     }
 
     /// Whether `device` has a usable code.

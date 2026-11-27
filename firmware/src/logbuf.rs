@@ -73,7 +73,16 @@ impl Log for Logger {
         // Format outside the critical section, so interrupts aren't held off long.
         let ms = Instant::now().as_millis();
         let mut line = heapless::String::<MAX_LINE>::new();
-        if write!(line, "[{:>6}.{:03}] {:<5} {}", ms / 1000, ms % 1000, record.level(), record.args()).is_err() {
+        if write!(
+            line,
+            "[{:>6}.{:03}] {:<5} {}",
+            ms / 1000,
+            ms % 1000,
+            record.level(),
+            record.args()
+        )
+        .is_err()
+        {
             // Too long: end what fits with an ellipsis.
             while line.len() > MAX_LINE - 4 {
                 line.pop();

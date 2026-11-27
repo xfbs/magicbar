@@ -100,8 +100,11 @@ pub async fn run(driver: Driver<'static, USB>) -> ! {
     builder.handler(RESET.init(ResetHandler { interface: interface_number }));
 
     // Config interface: vendor specific, one bulk endpoint each way.
-    let mut function =
-        builder.function(protocol::INTERFACE_CLASS, protocol::INTERFACE_SUBCLASS, protocol::INTERFACE_PROTOCOL);
+    let mut function = builder.function(
+        protocol::INTERFACE_CLASS,
+        protocol::INTERFACE_SUBCLASS,
+        protocol::INTERFACE_PROTOCOL,
+    );
     let mut interface = function.interface();
     let mut alt = interface.alt_setting(
         protocol::INTERFACE_CLASS,
@@ -121,7 +124,10 @@ pub async fn run(driver: Driver<'static, USB>) -> ! {
 
 /// Answer CLI requests forever: read bytes up to a `0` (one message), hand the request
 /// to the main loop, send back its response.
-async fn serve(mut from_host: Endpoint<'static, USB, Out>, mut to_host: Endpoint<'static, USB, In>) -> ! {
+async fn serve(
+    mut from_host: Endpoint<'static, USB, Out>,
+    mut to_host: Endpoint<'static, USB, In>,
+) -> ! {
     let mut frame = [0u8; protocol::MAX_MESSAGE];
     let mut len = 0;
     let mut overflow = false;
@@ -144,13 +150,14 @@ async fn serve(mut from_host: Endpoint<'static, USB, Out>, mut to_host: Endpoint
             if byte != 0 {
                 continue;
             }
-            let response = match (overflow, protocol::decode::<protocol::Request>(&mut frame[..len])) {
-                (false, Ok(request)) => {
-                    REQUESTS.send((Source::Usb, request)).await;
-                    RESPONSES.receive().await
-                }
-                _ => protocol::Response::Error(protocol::Error::BadRequest),
-            };
+            let response =
+                match (overflow, protocol::decode::<protocol::Request>(&mut frame[..len])) {
+                    (false, Ok(request)) => {
+                        REQUESTS.send((Source::Usb, request)).await;
+                        RESPONSES.receive().await
+                    }
+                    _ => protocol::Response::Error(protocol::Error::BadRequest),
+                };
             send(&mut to_host, &response).await;
             (len, overflow) = (0, false);
         }

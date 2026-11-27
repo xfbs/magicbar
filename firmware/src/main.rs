@@ -27,7 +27,8 @@ use log::info;
 use magicbar_core::Rgb888;
 use magicbar_core::app::Manager;
 use magicbar_core::apps::{
-    alarm::Alarm, clock::Clock, life::Life, network::Network, pomodoro::Pomodoro, status::Status, timer::Timer,
+    alarm::Alarm, clock::Clock, life::Life, network::Network, pomodoro::Pomodoro, status::Status,
+    timer::Timer,
 };
 use magicbar_core::identity::{self, PublicKey};
 use magicbar_core::input::{Button, Buttons};
@@ -35,7 +36,9 @@ use magicbar_core::menu::SystemAction;
 use magicbar_core::net::ServerConfig;
 use magicbar_core::net::ServerState;
 use magicbar_core::net::{Credentials, Password, Ssid};
-use magicbar_core::persist::{CODE_KEY, DEVICE_KEY, SERVER_KEY, Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY};
+use magicbar_core::persist::{
+    CODE_KEY, DEVICE_KEY, SERVER_KEY, Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY,
+};
 use magicbar_core::zone::{TimeZone, ZoneText};
 
 use crate::config::After;
@@ -136,7 +139,10 @@ fn set_clock_from_build_time<const N: usize>(manager: &mut Manager<'_, N>) {
 /// number generator on first boot and saved.
 ///
 /// If flash can't be read, a new key is made: the old one was lost anyway.
-async fn load_or_make_device_key<F>(store: &mut Store<F>, trng: &mut Trng<'static, TRNG>) -> [u8; 32]
+async fn load_or_make_device_key<F>(
+    store: &mut Store<F>,
+    trng: &mut Trng<'static, TRNG>,
+) -> [u8; 32]
 where
     F: embedded_storage_async::nor_flash::NorFlash,
 {
@@ -324,13 +330,17 @@ async fn main(spawner: Spawner) {
                 info!("request WifiSet (password not logged)");
             } else if !matches!(
                 request,
-                magicbar_protocol::Request::Log { .. } | magicbar_protocol::Request::WifiScanResult(_)
+                magicbar_protocol::Request::Log { .. }
+                    | magicbar_protocol::Request::WifiScanResult(_)
             ) {
                 info!("request {request:?}");
             }
             let (response, after) = if source == config::Source::Server && request.usb_only() {
                 // Changing the server or logins takes someone at the device.
-                (magicbar_protocol::Response::Error(magicbar_protocol::Error::BadRequest), After::Nothing)
+                (
+                    magicbar_protocol::Response::Error(magicbar_protocol::Error::BadRequest),
+                    After::Nothing,
+                )
             } else {
                 config::handle(request, &mut manager, now_ms, &device_key)
             };
@@ -341,7 +351,9 @@ async fn main(spawner: Spawner) {
             match after {
                 After::Nothing => {}
                 After::Server(config) => {
-                    let saved = config.clone().unwrap_or(ServerConfig { address: Default::default(), key: [0; 32] });
+                    let saved = config
+                        .clone()
+                        .unwrap_or(ServerConfig { address: Default::default(), key: [0; 32] });
                     if let Err(e) = store.save(SERVER_KEY, Stored::Server(saved)).await {
                         info!("saving the server failed: {e:?}");
                     }
@@ -352,7 +364,9 @@ async fn main(spawner: Spawner) {
                 }
                 After::Wifi(creds) => {
                     let forgotten = Credentials { ssid: Ssid::new(), password: Password::new() };
-                    if let Err(e) = store.save(WIFI_KEY, Stored::Wifi(creds.clone().unwrap_or(forgotten))).await {
+                    if let Err(e) =
+                        store.save(WIFI_KEY, Stored::Wifi(creds.clone().unwrap_or(forgotten))).await
+                    {
                         info!("saving the wifi network failed: {e:?}");
                     }
                     let command = match creds {

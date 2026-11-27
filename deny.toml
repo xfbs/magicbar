@@ -1,0 +1,46 @@
+# cargo-deny: licences, security advisories, where crates come from.
+#
+#   cargo deny check                                    # host workspace
+#   cargo deny --manifest-path firmware/Cargo.toml check --config deny.toml
+
+[advisories]
+# Unmaintained crates: only ours to act on when we depend on them directly (the
+# embedded ones deep in cortex-m and embassy aren't).
+unmaintained = "workspace"
+ignore = [
+    # chrono, in the CLI and simulator (local time and formatting): no
+    # vulnerability. To replace with jiff when convenient.
+    { id = "RUSTSEC-2026-0543", reason = "no vulnerability; replacement planned" },
+]
+
+[licenses]
+# Permissive only (the project is MIT).
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# Our own crates aren't published.
+ignore = true
+
+[bans]
+# Several versions of a crate: worth knowing, not worth failing over.
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# The Galactic Unicorn driver has no release yet (pinned to a revision).
+allow-git = ["https://github.com/Velrok/galactic-unicorn-oxide"]

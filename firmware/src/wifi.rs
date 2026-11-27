@@ -63,7 +63,12 @@ pub enum Command {
 pub static COMMANDS: Channel<CriticalSectionRawMutex, Command, 4> = Channel::new();
 
 static STATUS: Mutex<CriticalSectionRawMutex, RefCell<WifiStatus>> =
-    Mutex::new(RefCell::new(WifiStatus { state: WifiState::Starting, ssid: Ssid::new(), ip: None, rssi: None }));
+    Mutex::new(RefCell::new(WifiStatus {
+        state: WifiState::Starting,
+        ssid: Ssid::new(),
+        ip: None,
+        rssi: None,
+    }));
 
 /// How Wi-Fi is doing.
 pub fn status() -> WifiStatus {
@@ -182,8 +187,12 @@ pub async fn wifi_task(spawner: Spawner, p: Peripherals) -> ! {
     dhcp.retry_config.discover_timeout = smoltcp::time::Duration::from_secs(DHCP_RETRY_S);
     dhcp.retry_config.initial_request_timeout = smoltcp::time::Duration::from_secs(DHCP_RETRY_S);
     static RESOURCES: StaticCell<StackResources<4>> = StaticCell::new();
-    let (stack, runner) =
-        embassy_net::new(net_device, Config::dhcpv4(dhcp), RESOURCES.init(StackResources::new()), RoscRng.next_u64());
+    let (stack, runner) = embassy_net::new(
+        net_device,
+        Config::dhcpv4(dhcp),
+        RESOURCES.init(StackResources::new()),
+        RoscRng.next_u64(),
+    );
     spawner.spawn(net_task(runner).unwrap());
     spawner.spawn(crate::server::server_task(stack).unwrap());
     spawner.spawn(crate::ntp::ntp_task(stack).unwrap());
@@ -216,11 +225,17 @@ async fn run(control: &mut cyw43::Control<'static>, stack: Stack<'static>) -> ! 
         attempt += 1;
         info!("joining {:?} (attempt {attempt})", creds.ssid.as_str());
         update(|s| {
-            *s =
-                WifiStatus { state: WifiState::Connecting { attempt }, ssid: creds.ssid.clone(), ..Default::default() };
+            *s = WifiStatus {
+                state: WifiState::Connecting { attempt },
+                ssid: creds.ssid.clone(),
+                ..Default::default()
+            };
         });
-        let options =
-            if creds.is_open() { JoinOptions::new_open() } else { JoinOptions::new(creds.password.as_bytes()) };
+        let options = if creds.is_open() {
+            JoinOptions::new_open()
+        } else {
+            JoinOptions::new(creds.password.as_bytes())
+        };
 
         let started = Instant::now();
         let next = match control.join(&creds.ssid, options).await {
@@ -264,7 +279,11 @@ async fn run(control: &mut cyw43::Control<'static>, stack: Stack<'static>) -> ! 
 /// drops (`None`; the network is left, ready to join again) or a command arrives.
 ///
 /// `started` is when joining began, for the timings in the log.
-async fn connected(control: &mut cyw43::Control<'static>, stack: Stack<'static>, started: Instant) -> Option<Command> {
+async fn connected(
+    control: &mut cyw43::Control<'static>,
+    stack: Stack<'static>,
+    started: Instant,
+) -> Option<Command> {
     update(|s| s.state = WifiState::Joined);
     // The stack learns about the link a moment after the join returns. Watching for
     // "link down" before it has seen "up" would fire at once.
@@ -294,7 +313,14 @@ async fn connected(control: &mut cyw43::Control<'static>, stack: Stack<'static>,
                 core::future::pending::<()>().await;
             }
         };
-        match select4(stack.wait_link_down(), COMMANDS.receive(), waiting_for_address, Timer::after(RSSI_EVERY)).await {
+        match select4(
+            stack.wait_link_down(),
+            COMMANDS.receive(),
+            waiting_for_address,
+            Timer::after(RSSI_EVERY),
+        )
+        .await
+        {
             Either4::First(()) => {
                 warn!("wifi link lost");
                 update(|s| (s.ip, s.rssi) = (None, None));

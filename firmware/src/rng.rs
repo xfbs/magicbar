@@ -11,7 +11,8 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use rand_chacha::ChaCha20Rng;
 use rand_core::{CryptoRng, RngCore, SeedableRng};
 
-static RNG: Mutex<CriticalSectionRawMutex, RefCell<Option<ChaCha20Rng>>> = Mutex::new(RefCell::new(None));
+static RNG: Mutex<CriticalSectionRawMutex, RefCell<Option<ChaCha20Rng>>> =
+    Mutex::new(RefCell::new(None));
 
 /// Seed the generator. Call once at boot, with 32 bytes from the hardware RNG.
 pub fn seed(seed: [u8; 32]) {

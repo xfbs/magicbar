@@ -1,0 +1,117 @@
+# Checks on every push and pull request:
+#
+# - lint: formatting, clippy (warnings fail), docs (broken links fail), for the host
+#   workspace and the firmware
+# - test: the host tests (core, protocol, CLI, server, simulator), on Linux and macOS
+# - firmware: builds for the board; flash/RAM use in the summary, the ELF as an
+#   artifact (`picotool load -x -t elf magicbar-firmware`)
+# - deny: licences, security advisories, crate sources
+#
+# The firmware is its own workspace (it builds for thumbv8m.main-none-eabihf), hence
+# the `firmware/` steps next to the root ones.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: thumbv8m.main-none-eabihf
+      - name: Libraries for the simulator's window
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxkbcommon-dev libwayland-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            firmware -> target
+      - name: Formatting
+        run: |
+          cargo fmt --all --check
+          (cd firmware && cargo fmt --check)
+      - name: Clippy (host)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Clippy (firmware)
+        working-directory: firmware
+        run: cargo clippy --release --locked -- -D warnings
+      - name: Docs
+        run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Libraries for the simulator's window
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxkbcommon-dev libwayland-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv8m.main-none-eabihf
+          components: llvm-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: firmware -> target
+      - name: Build
+        working-directory: firmware
+        run: cargo build --release --locked
+      - name: Size
+        run: |
+          {
+            echo "### Firmware size"
+            echo
+            scripts/firmware-size.sh
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: magicbar-firmware
+          path: firmware/target/thumbv8m.main-none-eabihf/release/magicbar-firmware
+          if-no-files-found: error
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: firmware/Cargo.toml
+          command: check
+          # The firmware uses the root config.
+          command-arguments: --config deny.toml

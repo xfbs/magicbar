@@ -27,7 +27,8 @@ fn build_time() {
     println!("cargo:rustc-env=MAGICBAR_BUILD_UTC_OFFSET_MIN={offset_min}");
 
     // The full rule, with daylight saving: the last line of the zone file.
-    let tz = fs::read("/etc/localtime").ok().and_then(|data| posix_tz_footer(&data)).unwrap_or_default();
+    let tz =
+        fs::read("/etc/localtime").ok().and_then(|data| posix_tz_footer(&data)).unwrap_or_default();
     println!("cargo:rustc-env=MAGICBAR_BUILD_TZ={tz}");
 
     // A path that never exists makes Cargo rerun this script on every build, so the

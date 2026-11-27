@@ -15,8 +15,8 @@ use magicbar_core::net::{self as net, Credentials, ServerConfig, ServerState};
 use magicbar_core::settings::{Kind as CoreKind, Value as CoreValue};
 use magicbar_core::zone::TimeZone;
 use magicbar_protocol::{
-    Address, Error, Info, Kind, Label, LinkState, Name, Network, Request, Response, ServerInfo, SettingInfo, VERSION,
-    Value, WifiInfo, WifiState, Zone,
+    Address, Error, Info, Kind, Label, LinkState, Name, Network, Request, Response, ServerInfo,
+    SettingInfo, VERSION, Value, WifiInfo, WifiState, Zone,
 };
 
 use crate::wifi;
@@ -110,8 +110,11 @@ pub fn handle<const N: usize>(
         Request::Log { from } => {
             let mut data = [0u8; magicbar_protocol::LOG_CHUNK];
             let chunk = crate::logbuf::read(from, &mut data);
-            let response =
-                Response::Log { start: chunk.start, data: data[..chunk.len].iter().copied().collect(), end: chunk.end };
+            let response = Response::Log {
+                start: chunk.start,
+                data: data[..chunk.len].iter().copied().collect(),
+                end: chunk.end,
+            };
             (response, After::Nothing)
         }
         Request::WifiStatus => (Response::Wifi(wifi_info(wifi::status())), After::Nothing),
@@ -141,8 +144,10 @@ pub fn handle<const N: usize>(
             (Response::ScanResult { done, network }, After::Nothing)
         }
         Request::ServerSet { address, key } => {
-            let config = (!address.is_empty())
-                .then(|| ServerConfig { address: net::Address::try_from(address.as_str()).unwrap_or_default(), key });
+            let config = (!address.is_empty()).then(|| ServerConfig {
+                address: net::Address::try_from(address.as_str()).unwrap_or_default(),
+                key,
+            });
             (Response::Done, After::Server(config))
         }
         Request::ServerStatus => {
@@ -210,7 +215,9 @@ fn from_wire(value: Value) -> CoreValue {
 fn to_wire_kind(kind: &CoreKind) -> Kind {
     match *kind {
         CoreKind::Toggle | CoreKind::Action(_) => Kind::Toggle,
-        CoreKind::Choice(options) => Kind::Choice(options.iter().filter_map(|o| Label::try_from(*o).ok()).collect()),
+        CoreKind::Choice(options) => {
+            Kind::Choice(options.iter().filter_map(|o| Label::try_from(*o).ok()).collect())
+        }
         CoreKind::Number { min, max, step, .. } => Kind::Number { min, max, step },
         CoreKind::Time => Kind::Time,
         CoreKind::Date => Kind::Date,

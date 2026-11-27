@@ -90,8 +90,10 @@ pub fn set_code(code: LoginCode) {
     STATUS.lock(|s| s.borrow_mut().code = code);
 }
 
-static STATUS: Mutex<CriticalSectionRawMutex, RefCell<ServerStatus>> = Mutex::new(RefCell::new(ServerStatus::new()));
-static CONFIG: Mutex<CriticalSectionRawMutex, RefCell<Option<ServerConfig>>> = Mutex::new(RefCell::new(None));
+static STATUS: Mutex<CriticalSectionRawMutex, RefCell<ServerStatus>> =
+    Mutex::new(RefCell::new(ServerStatus::new()));
+static CONFIG: Mutex<CriticalSectionRawMutex, RefCell<Option<ServerConfig>>> =
+    Mutex::new(RefCell::new(None));
 
 /// How the connection is doing.
 pub fn status() -> ServerStatus {
@@ -157,7 +159,8 @@ pub async fn server_task(stack: Stack<'static>) -> ! {
         let pause = backoff.next_pause_s();
         warn!("server: {}; trying again in {pause} s", why.as_str());
         set_state(ServerState::Retrying { reason: why });
-        if let Either::Second(Command::Configure(c)) = select(Timer::after_secs(pause.into()), COMMANDS.receive()).await
+        if let Either::Second(Command::Configure(c)) =
+            select(Timer::after_secs(pause.into()), COMMANDS.receive()).await
         {
             (config, backoff) = (c, Backoff::new());
         }
@@ -183,10 +186,12 @@ async fn session(
     }
 
     // Handshake: prove who we are, and check the server is who it should be.
-    let mut hs = link::initiator::<DeviceRng>(secret, &cfg.key).map_err(|_| reason("bad server key"))?;
+    let mut hs =
+        link::initiator::<DeviceRng>(secret, &cfg.key).map_err(|_| reason("bad server key"))?;
     let mut buf = [0u8; link::MAX_FRAME];
-    let n = link::write_handshake(&mut hs, &Hello { protocol: VERSION, role: Role::Device }, &mut buf)
-        .map_err(|_| reason("handshake"))?;
+    let n =
+        link::write_handshake(&mut hs, &Hello { protocol: VERSION, role: Role::Device }, &mut buf)
+            .map_err(|_| reason("handshake"))?;
     send_frame(&mut socket, &buf[..n]).await?;
     let mut frames = Frames::new();
     let reply = match with_timeout(CONNECT_TIMEOUT, frames.next(&mut socket)).await {
@@ -194,8 +199,8 @@ async fn session(
         Ok(Err(e)) => return Err(e),
         Err(_) => return Err(reason("no handshake answer")),
     };
-    let welcome: Welcome =
-        link::read_handshake(&mut hs, frames.frame(reply)).map_err(|_| reason("wrong server key?"))?;
+    let welcome: Welcome = link::read_handshake(&mut hs, frames.frame(reply))
+        .map_err(|_| reason("wrong server key?"))?;
     frames.consume(reply);
     if welcome.protocol != VERSION {
         return Err(reason("server version differs"));
@@ -240,7 +245,9 @@ async fn session(
             send(&mut link, &mut socket, &reply).await?;
             continue;
         }
-        match select3(frames.fill(&mut socket), COMMANDS.receive(), Timer::after(SILENT_LIMIT)).await {
+        match select3(frames.fill(&mut socket), COMMANDS.receive(), Timer::after(SILENT_LIMIT))
+            .await
+        {
             Either3::First(result) => result?,
             Either3::Second(Command::Configure(new)) => return Ok(new),
             Either3::Second(Command::AddLogin { cli_key, name }) => {
@@ -250,8 +257,12 @@ async fn session(
             Either3::Second(Command::LoginAnswer { id, accepted }) => {
                 send(&mut link, &mut socket, &FromDevice::LoginAnswer { id, accepted }).await?;
             }
-            Either3::Second(Command::NewCode) => send(&mut link, &mut socket, &FromDevice::NewCode).await?,
-            Either3::Second(Command::LogoutAll) => send(&mut link, &mut socket, &FromDevice::LogoutAll).await?,
+            Either3::Second(Command::NewCode) => {
+                send(&mut link, &mut socket, &FromDevice::NewCode).await?
+            }
+            Either3::Second(Command::LogoutAll) => {
+                send(&mut link, &mut socket, &FromDevice::LogoutAll).await?
+            }
             Either3::Third(()) => return Err(reason("server went silent")),
         }
     }

@@ -27,7 +27,11 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&args.listen).await?;
     println!("magicbar server on {}", listener.local_addr()?);
     println!("key {}  {}", fingerprint(&key), hex(&key));
-    println!("point a board at it: magicbar usb server set HOST:{} {}", listener.local_addr()?.port(), hex(&key));
+    println!(
+        "point a board at it: magicbar usb server set HOST:{} {}",
+        listener.local_addr()?.port(),
+        hex(&key)
+    );
     tokio::select! {
         result = server.serve(listener) => result,
         _ = tokio::signal::ctrl_c() => Ok(()),

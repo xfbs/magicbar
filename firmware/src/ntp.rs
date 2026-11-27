@@ -80,10 +80,7 @@ async fn sync(stack: Stack<'static>) -> Result<Synced, &'static str> {
 
     let nonce = RoscRng.next_u64();
     let sent = Instant::now();
-    socket
-        .send_to(&ntp::request(nonce), IpEndpoint::new(server, ntp::PORT))
-        .await
-        .map_err(|_| "couldn't send")?;
+    socket.send_to(&ntp::request(nonce), IpEndpoint::new(server, ntp::PORT)).await.map_err(|_| "couldn't send")?;
 
     let mut buf = [0u8; 128];
     let deadline = sent + REPLY_TIMEOUT;

@@ -36,18 +36,12 @@ impl Default for Clock {
 impl Clock {
     /// A 24-hour clock with seconds.
     pub fn new() -> Self {
-        Self {
-            date_until_ms: 0,
-            seconds: true,
-            hour24: true,
-        }
+        Self { date_until_ms: 0, seconds: true, hour24: true }
     }
 }
 
-const SETTINGS: &[Setting] = &[
-    Setting { label: "SECS", kind: Kind::Toggle },
-    Setting { label: "24H", kind: Kind::Toggle },
-];
+const SETTINGS: &[Setting] =
+    &[Setting { label: "SECS", kind: Kind::Toggle }, Setting { label: "24H", kind: Kind::Toggle }];
 
 impl Settings for Clock {
     fn list(&self) -> &'static [Setting] {
@@ -91,7 +85,8 @@ impl App for Clock {
         let Some(t) = ctx.local_time() else {
             // Not set: blink, like a microwave after a power cut.
             if ctx.now_ms % 1000 < 500 {
-                let groups: &[&str] = if self.seconds { &["--", "--", "--"] } else { &["--", "--"] };
+                let groups: &[&str] =
+                    if self.seconds { &["--", "--", "--"] } else { &["--", "--"] };
                 let Ok(()) = text::draw_digit_groups(groups, COLOR, fb);
             }
             return;
@@ -99,7 +94,10 @@ impl App for Clock {
 
         if ctx.now_ms < self.date_until_ms {
             let mut line: heapless::String<16> = heapless::String::new();
-            let _ = core::fmt::write(&mut line, format_args!("{} {} {}", t.weekday_name(), t.day, t.month_name()));
+            let _ = core::fmt::write(
+                &mut line,
+                format_args!("{} {} {}", t.weekday_name(), t.day, t.month_name()),
+            );
             let Ok(()) = text::draw_centered_in(&SMALL_FONT, &line, COLOR, 0, DATE_Y, fb);
         } else {
             let hour = if self.hour24 {
@@ -192,8 +190,14 @@ mod tests {
     fn time_is_centred() {
         let fb = draw(&mut Clock::new(), &set_clock(), 0);
         use crate::WIDTH;
-        let lit_columns: Vec<usize> = (0..WIDTH).filter(|&x| (0..crate::HEIGHT).any(|y| fb.pixel(x, y) != Rgb888::new(0, 0, 0))).collect();
+        let lit_columns: Vec<usize> = (0..WIDTH)
+            .filter(|&x| (0..crate::HEIGHT).any(|y| fb.pixel(x, y) != Rgb888::new(0, 0, 0)))
+            .collect();
         let (first, last) = (lit_columns[0], *lit_columns.last().unwrap());
-        assert!((first as i32 - (WIDTH - 1 - last) as i32).abs() <= 1, "margins {first} and {}", WIDTH - 1 - last);
+        assert!(
+            (first as i32 - (WIDTH - 1 - last) as i32).abs() <= 1,
+            "margins {first} and {}",
+            WIDTH - 1 - last
+        );
     }
 }

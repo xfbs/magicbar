@@ -34,10 +34,7 @@ impl Default for Status {
 impl Status {
     /// Start with the first demo set.
     pub fn new() -> Self {
-        Self {
-            demo: 0,
-            scene: demo(0),
-        }
+        Self { demo: 0, scene: demo(0) }
     }
 }
 

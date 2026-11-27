@@ -12,9 +12,7 @@ pub struct Framebuffer {
 impl Framebuffer {
     /// An all-black framebuffer.
     pub const fn new() -> Self {
-        Self {
-            pixels: [[Rgb888::BLACK; WIDTH]; HEIGHT],
-        }
+        Self { pixels: [[Rgb888::BLACK; WIDTH]; HEIGHT] }
     }
 
     /// Rows of pixels, top to bottom.
@@ -96,7 +94,9 @@ impl DrawTarget for Framebuffer {
         I: IntoIterator<Item = Pixel<Self::Color>>,
     {
         for Pixel(p, color) in pixels {
-            if let (Ok(x @ 0..WIDTH), Ok(y @ 0..HEIGHT)) = (usize::try_from(p.x), usize::try_from(p.y)) {
+            if let (Ok(x @ 0..WIDTH), Ok(y @ 0..HEIGHT)) =
+                (usize::try_from(p.x), usize::try_from(p.y))
+            {
                 self.pixels[y][x] = color;
             }
         }

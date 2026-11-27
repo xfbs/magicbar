@@ -16,7 +16,9 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use magicbar_protocol::{Error, Kind, Label, Name, Request, Response, SettingInfo, Text, Zone, fingerprint};
+use magicbar_protocol::{
+    Error, Kind, Label, Name, Request, Response, SettingInfo, Text, Zone, fingerprint,
+};
 
 use crate::device::{Device, Target};
 
@@ -182,15 +184,20 @@ enum TimeAction {
 fn main() -> Result<()> {
     match Cli::parse().top {
         Top::Devices => devices(),
-        Top::Login { name, code, server, server_key, label } => {
-            server::login_with_code(&name, &code, server.as_deref(), server_key.as_deref(), label.as_deref())
-        }
+        Top::Login { name, code, server, server_key, label } => server::login_with_code(
+            &name,
+            &code,
+            server.as_deref(),
+            server_key.as_deref(),
+            label.as_deref(),
+        ),
         Top::Logout { name } => server::logout(&name),
         Top::Device(args) => {
             let name = args[0].clone();
             // Parse the rest as a device command, with `magicbar <name>` in its help.
             let program = format!("magicbar {name}");
-            let cli = DeviceCli::parse_from(std::iter::once(program).chain(args.into_iter().skip(1)));
+            let cli =
+                DeviceCli::parse_from(std::iter::once(program).chain(args.into_iter().skip(1)));
             run(&Target::parse(&name)?, cli.command)
         }
     }
@@ -201,16 +208,22 @@ fn run(target: &Target, command: Command) -> Result<()> {
         Command::Info => info(target),
         Command::Settings { app, label, value } => settings(target, app, label, value),
         Command::Time { action: None } => time(target),
-        Command::Time { action: Some(TimeAction::Sync { zone }) } => time_sync(target, zone.as_deref()),
+        Command::Time { action: Some(TimeAction::Sync { zone }) } => {
+            time_sync(target, zone.as_deref())
+        }
         Command::Notify { text, color } => notify(target, &text, &color),
         Command::Logs { no_follow } => logs(target, !no_follow),
         Command::Wifi { action: None } => wifi::status(target),
-        Command::Wifi { action: Some(WifiAction::Set { ssid, password }) } => wifi::set(target, &ssid, password),
+        Command::Wifi { action: Some(WifiAction::Set { ssid, password }) } => {
+            wifi::set(target, &ssid, password)
+        }
         Command::Wifi { action: Some(WifiAction::Scan) } => wifi::scan(target),
         Command::Wifi { action: Some(WifiAction::Forget) } => wifi::forget(target),
         Command::Setup => wifi::setup(target),
         Command::Server { action: None } => server::status(target),
-        Command::Server { action: Some(ServerAction::Set { address, key }) } => server::set(target, &address, key.as_deref()),
+        Command::Server { action: Some(ServerAction::Set { address, key }) } => {
+            server::set(target, &address, key.as_deref())
+        }
         Command::Login { name, label } => server::login(target, &name, label.as_deref()),
         Command::Logins => server::logins(target),
         Command::Logout { who } => server::logout_other(target, &who),
@@ -248,7 +261,9 @@ fn devices() -> Result<()> {
         let key: Vec<u8> = (0..device.key.len() / 2)
             .filter_map(|i| u8::from_str_radix(&device.key[2 * i..2 * i + 2], 16).ok())
             .collect();
-        let shown = <[u8; 32]>::try_from(key.as_slice()).map(|k| fingerprint(&k).to_string()).unwrap_or("?".into());
+        let shown = <[u8; 32]>::try_from(key.as_slice())
+            .map(|k| fingerprint(&k).to_string())
+            .unwrap_or("?".into());
         println!("{name:<9} key {shown}  via {}", device.server);
     }
     if known.devices.is_empty() {
@@ -288,7 +303,12 @@ fn all_settings(device: &mut Device) -> Result<Vec<SettingInfo>> {
     Ok(out)
 }
 
-fn settings(target: &Target, app: Option<String>, label: Option<String>, value: Option<String>) -> Result<()> {
+fn settings(
+    target: &Target,
+    app: Option<String>,
+    label: Option<String>,
+    value: Option<String>,
+) -> Result<()> {
     let mut device = target.open()?;
     let all = all_settings(&mut device)?;
     let matching: Vec<&SettingInfo> = all
@@ -297,7 +317,12 @@ fn settings(target: &Target, app: Option<String>, label: Option<String>, value: 
         .filter(|s| label.as_deref().is_none_or(|l| s.label.eq_ignore_ascii_case(l)))
         .collect();
     if matching.is_empty() {
-        let apps: Vec<&str> = all.iter().map(|s| s.app.as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let apps: Vec<&str> = all
+            .iter()
+            .map(|s| s.app.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         bail!("no such setting. Apps with settings: {}", apps.join(", ").to_lowercase());
     }
 
@@ -307,19 +332,19 @@ fn settings(target: &Target, app: Option<String>, label: Option<String>, value: 
     };
     let setting = matching[0];
     let parsed = parse::value(&value, setting)?;
-    let request = Request::Set {
-        app: setting.app.clone(),
-        label: setting.label.clone(),
-        value: parsed,
-    };
+    let request =
+        Request::Set { app: setting.app.clone(), label: setting.label.clone(), value: parsed };
     match device.request(&request)? {
         Response::Done => {}
-        Response::Error(Error::InvalidValue) => bail!("the device refused {value:?} for {} {}", setting.app, setting.label),
+        Response::Error(Error::InvalidValue) => {
+            bail!("the device refused {value:?} for {} {}", setting.app, setting.label)
+        }
         other => bail!("unexpected answer: {other:?}"),
     }
     // Show what it is now, as the device sees it.
     let now = all_settings(&mut device)?;
-    let updated: Vec<&SettingInfo> = now.iter().filter(|s| s.app == setting.app && s.label == setting.label).collect();
+    let updated: Vec<&SettingInfo> =
+        now.iter().filter(|s| s.app == setting.app && s.label == setting.label).collect();
     print_settings(&updated);
     Ok(())
 }
@@ -339,7 +364,9 @@ fn print_settings(settings: &[&SettingInfo]) {
 fn hint(kind: &Kind) -> String {
     match kind {
         Kind::Toggle => "on | off".into(),
-        Kind::Choice(options) => options.iter().map(Label::as_str).collect::<Vec<_>>().join(" | ").to_lowercase(),
+        Kind::Choice(options) => {
+            options.iter().map(Label::as_str).collect::<Vec<_>>().join(" | ").to_lowercase()
+        }
         Kind::Number { min, max, step: 1 } => format!("{min}..{max}"),
         Kind::Number { min, max, step } => format!("{min}..{max}, steps of {step}"),
         Kind::Time => "HH:MM".into(),
@@ -352,12 +379,20 @@ fn time(target: &Target) -> Result<()> {
     let Response::Info(info) = device.request(&Request::Info)? else {
         bail!("unexpected answer");
     };
-    println!("device    {}  ({})", parse::device_time(info.unix_ms, info.utc_offset_min), zone_shown(&info.zone));
+    println!(
+        "device    {}  ({})",
+        parse::device_time(info.unix_ms, info.utc_offset_min),
+        zone_shown(&info.zone)
+    );
     let local = chrono::Local::now();
     println!("here      {}", local.format("%Y-%m-%d %H:%M:%S %:z"));
     if let Some(ms) = info.unix_ms {
         let behind = (local.timestamp_millis() - ms) as f64 / 1000.0;
-        println!("device is {:.1} s {}", behind.abs(), if behind >= 0.0 { "behind" } else { "ahead" });
+        println!(
+            "device is {:.1} s {}",
+            behind.abs(),
+            if behind >= 0.0 { "behind" } else { "ahead" }
+        );
     }
     Ok(())
 }
@@ -372,14 +407,17 @@ fn time_sync(target: &Target, zone: Option<&str>) -> Result<()> {
             zone::fixed(offset)
         }),
     };
-    let zone = Zone::try_from(tz.as_str()).map_err(|_| anyhow::anyhow!("time zone string too long: {tz}"))?;
+    let zone = Zone::try_from(tz.as_str())
+        .map_err(|_| anyhow::anyhow!("time zone string too long: {tz}"))?;
 
     let mut device = target.open()?;
     let now = chrono::Utc::now();
     let request = Request::SetTime { unix_ms: now.timestamp_millis(), zone };
     match device.request(&request)? {
         Response::Done => {}
-        Response::Error(Error::InvalidZone) => bail!("the device didn't accept the time zone {tz:?}"),
+        Response::Error(Error::InvalidZone) => {
+            bail!("the device didn't accept the time zone {tz:?}")
+        }
         other => bail!("unexpected answer: {other:?}"),
     }
     let Response::Info(info) = device.request(&Request::Info)? else {
@@ -391,7 +429,8 @@ fn time_sync(target: &Target, zone: Option<&str>) -> Result<()> {
 
 fn notify(target: &Target, text: &str, color: &str) -> Result<()> {
     let color = parse::color(color)?;
-    let text = Text::try_from(text).map_err(|_| anyhow::anyhow!("text too long (at most 128 bytes)"))?;
+    let text =
+        Text::try_from(text).map_err(|_| anyhow::anyhow!("text too long (at most 128 bytes)"))?;
     simple(target, Request::Notify { text, color }, "shown")
 }
 

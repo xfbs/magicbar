@@ -157,7 +157,8 @@ pub async fn server_task(stack: Stack<'static>) -> ! {
         let pause = backoff.next_pause_s();
         warn!("server: {}; trying again in {pause} s", why.as_str());
         set_state(ServerState::Retrying { reason: why });
-        if let Either::Second(Command::Configure(c)) = select(Timer::after_secs(pause.into()), COMMANDS.receive()).await {
+        if let Either::Second(Command::Configure(c)) = select(Timer::after_secs(pause.into()), COMMANDS.receive()).await
+        {
             (config, backoff) = (c, Backoff::new());
         }
     }
@@ -193,7 +194,8 @@ async fn session(
         Ok(Err(e)) => return Err(e),
         Err(_) => return Err(reason("no handshake answer")),
     };
-    let welcome: Welcome = link::read_handshake(&mut hs, frames.frame(reply)).map_err(|_| reason("wrong server key?"))?;
+    let welcome: Welcome =
+        link::read_handshake(&mut hs, frames.frame(reply)).map_err(|_| reason("wrong server key?"))?;
     frames.consume(reply);
     if welcome.protocol != VERSION {
         return Err(reason("server version differs"));
@@ -273,7 +275,11 @@ async fn resolve(stack: Stack<'static>, address: &str) -> Result<IpEndpoint, Rea
 }
 
 /// Encrypt and send a message.
-async fn send<T: serde::Serialize>(link: &mut link::Transport, socket: &mut TcpSocket<'_>, message: &T) -> Result<(), Reason> {
+async fn send<T: serde::Serialize>(
+    link: &mut link::Transport,
+    socket: &mut TcpSocket<'_>,
+    message: &T,
+) -> Result<(), Reason> {
     let mut buf = [0u8; link::MAX_FRAME];
     let n = link::seal(link, message, &mut buf).map_err(|_| reason("message too big"))?;
     send_frame(socket, &buf[..n]).await

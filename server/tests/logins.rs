@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use magicbar_protocol::link::{
-    self, CliToServer, FromDevice, Hello, LoginResult, Refusal, Role, ServerToCli, ToDevice, Welcome,
+    self, CliToServer, FromDevice, Hello, LoginResult, Refusal, Role, ServerToCli, ToDevice,
+    Welcome,
 };
 use magicbar_protocol::{Name, Request, Response, VERSION};
 use magicbar_server::{Server, read_frame, write_frame};
@@ -17,7 +18,12 @@ fn public(secret: &[u8; 32]) -> [u8; 32] {
     x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(*secret)).to_bytes()
 }
 
-async fn connect(addr: std::net::SocketAddr, secret: &[u8; 32], server: &[u8; 32], role: Role) -> (TcpStream, link::Transport) {
+async fn connect(
+    addr: std::net::SocketAddr,
+    secret: &[u8; 32],
+    server: &[u8; 32],
+    role: Role,
+) -> (TcpStream, link::Transport) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let mut hs = link::initiator::<OsRng>(secret, server).unwrap();
     let mut buf = [0u8; link::MAX_FRAME];
@@ -34,7 +40,10 @@ async fn send<T: serde::Serialize>(stream: &mut TcpStream, link: &mut link::Tran
     write_frame(stream, &buf[..n]).await.unwrap();
 }
 
-async fn recv<T: for<'de> serde::Deserialize<'de>>(stream: &mut TcpStream, link: &mut link::Transport) -> T {
+async fn recv<T: for<'de> serde::Deserialize<'de>>(
+    stream: &mut TcpStream,
+    link: &mut link::Transport,
+) -> T {
     let frame = read_frame(stream).await.unwrap();
     link::open(link, &frame).unwrap()
 }
@@ -121,15 +130,24 @@ async fn code_login_accepted_on_the_device() {
     // Logged in: requests get through, and the login shows up in the list.
     let (mut c, mut cl) = connect(s.addr, &cli_secret, &s.server_key, Role::Cli).await;
     send(&mut c, &mut cl, &CliToServer::Forward { id: 2, device, request: Request::Info }).await;
-    assert_eq!(recv::<ServerToCli>(&mut c, &mut cl).await, ServerToCli::Response { id: 2, response: Response::Done });
+    assert_eq!(
+        recv::<ServerToCli>(&mut c, &mut cl).await,
+        ServerToCli::Response { id: 2, response: Response::Done }
+    );
     send(&mut c, &mut cl, &CliToServer::ListLogins { id: 3, device, index: 0 }).await;
-    let ServerToCli::LoginEntry { id: 3, entry: Some(entry) } = recv(&mut c, &mut cl).await else { panic!() };
+    let ServerToCli::LoginEntry { id: 3, entry: Some(entry) } = recv(&mut c, &mut cl).await else {
+        panic!()
+    };
     assert_eq!((entry.cli_key, entry.name.as_str()), (public(&cli_secret), "laptop"));
     send(&mut c, &mut cl, &CliToServer::ListLogins { id: 4, device, index: 1 }).await;
-    assert_eq!(recv::<ServerToCli>(&mut c, &mut cl).await, ServerToCli::LoginEntry { id: 4, entry: None });
+    assert_eq!(
+        recv::<ServerToCli>(&mut c, &mut cl).await,
+        ServerToCli::LoginEntry { id: 4, entry: None }
+    );
 
     // Logging out: then it's refused.
-    send(&mut c, &mut cl, &CliToServer::Revoke { id: 5, device, cli_key: public(&cli_secret) }).await;
+    send(&mut c, &mut cl, &CliToServer::Revoke { id: 5, device, cli_key: public(&cli_secret) })
+        .await;
     assert_eq!(recv::<ServerToCli>(&mut c, &mut cl).await, ServerToCli::Done { id: 5 });
     send(&mut c, &mut cl, &CliToServer::Forward { id: 6, device, request: Request::Info }).await;
     assert_eq!(

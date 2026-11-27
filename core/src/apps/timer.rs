@@ -51,10 +51,7 @@ impl Default for Timer {
 impl Timer {
     /// Stopped, set to 5 minutes.
     pub fn new() -> Self {
-        Self {
-            minutes: DEFAULT_MIN,
-            state: State::Stopped,
-        }
+        Self { minutes: DEFAULT_MIN, state: State::Stopped }
     }
 
     fn duration_ms(&self) -> u64 {
@@ -74,12 +71,7 @@ impl Timer {
 
 const SETTINGS: &[Setting] = &[Setting {
     label: "MINS",
-    kind: Kind::Number {
-        min: 1,
-        max: MAX_MIN as i32,
-        step: 1,
-        format: format_number,
-    },
+    kind: Kind::Number { min: 1, max: MAX_MIN as i32, step: 1, format: format_number },
 }];
 
 fn format_number(n: i32) -> Text {
@@ -125,23 +117,27 @@ impl App for Timer {
     fn handle(&mut self, event: Event, ctx: &Ctx) {
         let now = ctx.now_ms;
         self.state = match (self.state, event.button, event.press) {
-            (State::Stopped, Button::C, Press::Short) => State::Running {
-                ends_ms: now + self.duration_ms(),
-            },
+            (State::Stopped, Button::C, Press::Short) => {
+                State::Running { ends_ms: now + self.duration_ms() }
+            }
             (State::Stopped, Button::C, Press::Long) => State::Editing { minutes: self.minutes },
 
-            (State::Running { ends_ms }, Button::C, Press::Short) => State::Paused {
-                left_ms: ends_ms.saturating_sub(now),
-            },
-            (State::Paused { left_ms }, Button::C, Press::Short) => State::Running { ends_ms: now + left_ms },
-            (State::Running { .. } | State::Paused { .. }, Button::D, Press::Short) => State::Stopped,
+            (State::Running { ends_ms }, Button::C, Press::Short) => {
+                State::Paused { left_ms: ends_ms.saturating_sub(now) }
+            }
+            (State::Paused { left_ms }, Button::C, Press::Short) => {
+                State::Running { ends_ms: now + left_ms }
+            }
+            (State::Running { .. } | State::Paused { .. }, Button::D, Press::Short) => {
+                State::Stopped
+            }
 
-            (State::Editing { minutes }, Button::A, Press::Down | Press::Repeat) => State::Editing {
-                minutes: (minutes + 1).min(MAX_MIN),
-            },
-            (State::Editing { minutes }, Button::B, Press::Down | Press::Repeat) => State::Editing {
-                minutes: minutes.saturating_sub(1).max(1),
-            },
+            (State::Editing { minutes }, Button::A, Press::Down | Press::Repeat) => {
+                State::Editing { minutes: (minutes + 1).min(MAX_MIN) }
+            }
+            (State::Editing { minutes }, Button::B, Press::Down | Press::Repeat) => {
+                State::Editing { minutes: minutes.saturating_sub(1).max(1) }
+            }
             // Saving takes a fresh tap of C: the rest of the hold that started editing
             // (its repeats and release) can't produce one, so it never saves early.
             (State::Editing { minutes }, Button::C, Press::Short) => {

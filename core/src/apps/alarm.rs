@@ -100,9 +100,7 @@ impl Alarm {
     }
 
     fn snooze(&mut self, now_ms: u64) {
-        self.state = State::Snoozed {
-            until_ms: now_ms + u64::from(self.snooze_min) * 60_000,
-        };
+        self.state = State::Snoozed { until_ms: now_ms + u64::from(self.snooze_min) * 60_000 };
     }
 
     /// Whether it should start ringing now, by the clock.
@@ -120,18 +118,10 @@ impl Alarm {
 const SETTINGS: &[Setting] = &[
     Setting { label: "ON", kind: Kind::Toggle },
     Setting { label: "TIME", kind: Kind::Time },
-    Setting {
-        label: "DAYS",
-        kind: Kind::Choice(&["DAILY", "WKDAY", "WKEND"]),
-    },
+    Setting { label: "DAYS", kind: Kind::Choice(&["DAILY", "WKDAY", "WKEND"]) },
     Setting {
         label: "SNOOZE",
-        kind: Kind::Number {
-            min: 1,
-            max: 30,
-            step: 1,
-            format: format_minutes,
-        },
+        kind: Kind::Number { min: 1, max: 30, step: 1, format: format_minutes },
     },
 ];
 
@@ -191,10 +181,14 @@ impl App for Alarm {
     fn handle(&mut self, event: Event, ctx: &Ctx) {
         let press = (self.state, event.button, event.press);
         match press {
-            (State::Ringing { .. } | State::Snoozed { .. }, Button::C, Press::Long) => self.state = State::Waiting,
-            (State::Ringing { .. }, Button::A | Button::B | Button::C | Button::D | Button::Sleep, Press::Short) => {
-                self.snooze(ctx.now_ms)
+            (State::Ringing { .. } | State::Snoozed { .. }, Button::C, Press::Long) => {
+                self.state = State::Waiting
             }
+            (
+                State::Ringing { .. },
+                Button::A | Button::B | Button::C | Button::D | Button::Sleep,
+                Press::Short,
+            ) => self.snooze(ctx.now_ms),
             (State::Waiting, Button::C, Press::Short) => self.on = !self.on,
             _ => {}
         }
@@ -209,8 +203,12 @@ impl App for Alarm {
                     self.state = State::Ringing { since_ms: now };
                 }
             }
-            State::Snoozed { until_ms } if now >= until_ms => self.state = State::Ringing { since_ms: now },
-            State::Ringing { since_ms } if now.saturating_sub(since_ms) >= MAX_RING_MS => self.state = State::Waiting,
+            State::Snoozed { until_ms } if now >= until_ms => {
+                self.state = State::Ringing { since_ms: now }
+            }
+            State::Ringing { since_ms } if now.saturating_sub(since_ms) >= MAX_RING_MS => {
+                self.state = State::Waiting
+            }
             _ => {}
         }
         None
@@ -240,7 +238,9 @@ impl App for Alarm {
                 for day in 0..7u8 {
                     let lit = self.on && self.days.includes(day);
                     let c = if lit { ON_COLOR } else { OFF_COLOR };
-                    let Ok(()) = Pixel(Point::new((x0 + 2 * day as usize) as i32, HEIGHT as i32 - 1), c).draw(fb);
+                    let Ok(()) =
+                        Pixel(Point::new((x0 + 2 * day as usize) as i32, HEIGHT as i32 - 1), c)
+                            .draw(fb);
                 }
             }
         }
@@ -257,7 +257,8 @@ mod tests {
     /// 2026-11-23 is a Monday.
     fn clock_at(weekday: u8, hour: u8, minute: u8) -> WallClock {
         let mut c = WallClock::new();
-        let t = DateTime { year: 2026, month: 11, day: 23 + weekday, hour, minute, second: 0, weekday };
+        let t =
+            DateTime { year: 2026, month: 11, day: 23 + weekday, hour, minute, second: 0, weekday };
         c.set_local(0, &t);
         c
     }

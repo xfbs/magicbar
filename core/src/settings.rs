@@ -123,7 +123,13 @@ impl Value {
             },
             (Value::Date { year, month, day }, _) => {
                 match field {
-                    0 => *day = wrap(i32::from(*day) + delta, 1, i32::from(days_in_month(*year, *month))) as u8,
+                    0 => {
+                        *day = wrap(
+                            i32::from(*day) + delta,
+                            1,
+                            i32::from(days_in_month(*year, *month)),
+                        ) as u8
+                    }
                     1 => *month = wrap(i32::from(*month) + delta, 1, 12) as u8,
                     _ => *year = (*year + delta).clamp(YEARS.0, YEARS.1),
                 }
@@ -270,6 +276,9 @@ mod tests {
     fn shown_values() {
         assert_eq!(Value::Toggle(true).show(&Kind::Toggle).as_str(), "ON");
         assert_eq!(Value::Time { hour: 7, minute: 5 }.show(&Kind::Time).as_str(), "07:05");
-        assert_eq!(Value::Date { year: 2026, month: 11, day: 3 }.show(&Kind::Date).as_str(), "03.11");
+        assert_eq!(
+            Value::Date { year: 2026, month: 11, day: 3 }.show(&Kind::Date).as_str(),
+            "03.11"
+        );
     }
 }

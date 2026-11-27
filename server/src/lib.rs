@@ -26,11 +26,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use magicbar_protocol::link::{
-    self, CODE_ALPHABET, CliToServer, FromDevice, Hello, LoginInfo, LoginResult, Refusal, Role, ServerToCli, ToDevice,
-    Welcome,
+    self, CODE_ALPHABET, CliToServer, FromDevice, Hello, LoginInfo, LoginResult, Refusal, Role,
+    ServerToCli, ToDevice, Welcome,
 };
 use magicbar_protocol::{Name, Request, Response, VERSION, fingerprint};
 use rand_core::OsRng;
@@ -92,7 +92,8 @@ impl Server {
     pub fn open(data: &Path) -> Result<Self> {
         std::fs::create_dir_all(data).with_context(|| format!("creating {}", data.display()))?;
         let secret = load_or_make_key(&data.join("server.key"))?;
-        let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(secret)).to_bytes();
+        let public =
+            x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(secret)).to_bytes();
         let logins = Logins::load(&data.join("logins.json"))?;
         let codes = Codes::load(&data.join("codes.json"))?;
         Ok(Self {
@@ -131,11 +132,14 @@ impl Server {
 
     async fn handle(self: Arc<Self>, mut stream: TcpStream, addr: SocketAddr) -> Result<()> {
         stream.set_nodelay(true)?;
-        let first = timeout(Duration::from_secs(10), read_frame(&mut stream)).await.context("no handshake")??;
+        let first = timeout(Duration::from_secs(10), read_frame(&mut stream))
+            .await
+            .context("no handshake")??;
         let mut hs = link::responder::<OsRng>(&self.secret).map_err(link_err)?;
         let hello: Hello = link::read_handshake(&mut hs, &first).map_err(link_err)?;
         let mut buf = [0u8; link::MAX_FRAME];
-        let n = link::write_handshake(&mut hs, &Welcome { protocol: VERSION }, &mut buf).map_err(link_err)?;
+        let n = link::write_handshake(&mut hs, &Welcome { protocol: VERSION }, &mut buf)
+            .map_err(link_err)?;
         write_frame(&mut stream, &buf[..n]).await?;
         if hello.protocol != VERSION {
             bail!("speaks protocol {}, we speak {VERSION}", hello.protocol);
@@ -148,7 +152,13 @@ impl Server {
     }
 
     /// A device's link, until it drops.
-    async fn device(&self, stream: TcpStream, addr: SocketAddr, mut link: link::Transport, device: Key) -> Result<()> {
+    async fn device(
+        &self,
+        stream: TcpStream,
+        addr: SocketAddr,
+        mut link: link::Transport,
+        device: Key,
+    ) -> Result<()> {
         let fp = fingerprint(&device);
         let (jobs_tx, mut jobs) = mpsc::channel::<Job>(8);
         let (confirms_tx, mut confirms) = mpsc::channel::<Confirm>(4);
@@ -258,30 +268,46 @@ impl Server {
         if devices.get(&device).is_some_and(|h| h.jobs.same_channel(&jobs_tx)) {
             devices.remove(&device);
         }
-        log(&format!("device {fp} gone: {}", result.as_ref().err().map_or("closed".to_string(), |e| format!("{e:#}"))));
+        log(&format!(
+            "device {fp} gone: {}",
+            result.as_ref().err().map_or("closed".to_string(), |e| format!("{e:#}"))
+        ));
         Ok(())
     }
 
     /// A CLI's link: requests in, answers out, one at a time.
-    async fn cli(&self, mut stream: TcpStream, addr: SocketAddr, mut link: link::Transport, cli: Key) -> Result<()> {
+    async fn cli(
+        &self,
+        mut stream: TcpStream,
+        addr: SocketAddr,
+        mut link: link::Transport,
+        cli: Key,
+    ) -> Result<()> {
         let mut buf = [0u8; link::MAX_FRAME];
         loop {
             let Ok(frame) = read_frame(&mut stream).await else { return Ok(()) };
             let answer = match link::open::<CliToServer>(&mut link, &frame).map_err(link_err)? {
                 CliToServer::Ping => ServerToCli::Pong,
-                CliToServer::Forward { id, device, request } => match self.forward(&cli, addr, &device, request).await {
-                    Ok(response) => ServerToCli::Response { id, response },
-                    Err(why) => ServerToCli::Refused { id, why },
-                },
-                CliToServer::Login { id, code, name } => {
-                    ServerToCli::LoginResult { id, result: self.login(&cli, addr, &code, name).await }
+                CliToServer::Forward { id, device, request } => {
+                    match self.forward(&cli, addr, &device, request).await {
+                        Ok(response) => ServerToCli::Response { id, response },
+                        Err(why) => ServerToCli::Refused { id, why },
+                    }
                 }
+                CliToServer::Login { id, code, name } => ServerToCli::LoginResult {
+                    id,
+                    result: self.login(&cli, addr, &code, name).await,
+                },
                 CliToServer::ListLogins { id, device, index } => {
                     let mut logins = self.logins.lock().unwrap();
                     if !logins.allowed(&device, &cli, now()) {
                         ServerToCli::Refused { id, why: Refusal::NotLoggedIn }
                     } else {
-                        let entry = logins.devices.get(&hex(&device)).and_then(|l| l.get(usize::from(index))).map(Login::info);
+                        let entry = logins
+                            .devices
+                            .get(&hex(&device))
+                            .and_then(|l| l.get(usize::from(index)))
+                            .map(Login::info);
                         ServerToCli::LoginEntry { id, entry }
                     }
                 }
@@ -293,7 +319,9 @@ impl Server {
                         if let Some(list) = logins.devices.get_mut(&hex(&device)) {
                             list.retain(|l| l.cli_key != hex(&cli_key));
                         }
-                        logins.save(&self.data.join("logins.json")).map_err(|e| anyhow!("{e:#}"))?;
+                        logins
+                            .save(&self.data.join("logins.json"))
+                            .map_err(|e| anyhow!("{e:#}"))?;
                         ServerToCli::Done { id }
                     }
                 }
@@ -304,14 +332,26 @@ impl Server {
     }
 
     /// Pass `request` from `cli` to `device`, if allowed.
-    async fn forward(&self, cli: &Key, addr: SocketAddr, device: &Key, request: Request) -> Result<Response, Refusal> {
+    async fn forward(
+        &self,
+        cli: &Key,
+        addr: SocketAddr,
+        device: &Key,
+        request: Request,
+    ) -> Result<Response, Refusal> {
         if !self.logins.lock().unwrap().allowed(device, cli, now()) {
             return Err(Refusal::NotLoggedIn);
         }
         if request.usb_only() {
             return Err(Refusal::UsbOnly);
         }
-        let jobs = self.devices.lock().unwrap().get(device).map(|h| h.jobs.clone()).ok_or(Refusal::Offline)?;
+        let jobs = self
+            .devices
+            .lock()
+            .unwrap()
+            .get(device)
+            .map(|h| h.jobs.clone())
+            .ok_or(Refusal::Offline)?;
         let (reply, answer) = oneshot::channel();
         jobs.send(Job { request, reply }).await.map_err(|_| Refusal::Offline)?;
         let response = match timeout(ANSWER_TIMEOUT, answer).await {
@@ -361,18 +401,23 @@ impl Server {
                 return LoginResult::TooManyTries;
             }
         }
-        let right = PasswordHash::new(&hash).is_ok_and(|h| Argon2::default().verify_password(code.as_bytes(), &h).is_ok());
+        let right = PasswordHash::new(&hash)
+            .is_ok_and(|h| Argon2::default().verify_password(code.as_bytes(), &h).is_ok());
         if !right {
             self.wrong_codes.lock().unwrap().entry(device).or_default().push(Instant::now());
             log(&format!("{addr}: wrong login code for device {}", fingerprint(&device)));
             return LoginResult::WrongCode;
         }
 
-        let Some(confirms) = self.devices.lock().unwrap().get(&device).map(|h| h.confirms.clone()) else {
+        let Some(confirms) = self.devices.lock().unwrap().get(&device).map(|h| h.confirms.clone())
+        else {
             return LoginResult::Offline;
         };
         let (reply, answer) = oneshot::channel();
-        log(&format!("{addr}: right code for device {}; asking on the device", fingerprint(&device)));
+        log(&format!(
+            "{addr}: right code for device {}; asking on the device",
+            fingerprint(&device)
+        ));
         if confirms.send(Confirm { name: name.clone(), reply }).await.is_err() {
             return LoginResult::Offline;
         }
@@ -382,7 +427,11 @@ impl Server {
                 logins.add(&device, cli, &name, now());
                 logins.used(&device, cli, now(), &addr.ip().to_string());
                 let _ = logins.save(&self.data.join("logins.json"));
-                log(&format!("device {}: login for CLI {} ({name}) accepted", fingerprint(&device), fingerprint(cli)));
+                log(&format!(
+                    "device {}: login for CLI {} ({name}) accepted",
+                    fingerprint(&device),
+                    fingerprint(cli)
+                ));
                 LoginResult::Accepted { device }
             }
             Ok(Ok(false)) => LoginResult::Declined,
@@ -419,7 +468,9 @@ pub struct Codes {
 impl Codes {
     fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).with_context(|| format!("reading {}", path.display())),
+            Ok(text) => {
+                serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
@@ -473,14 +524,20 @@ impl Login {
     fn info(&self) -> LoginInfo {
         let mut cli_key = [0u8; 32];
         for (i, byte) in cli_key.iter_mut().enumerate() {
-            *byte = self.cli_key.get(2 * i..2 * i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0);
+            *byte = self
+                .cli_key
+                .get(2 * i..2 * i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .unwrap_or(0);
         }
         LoginInfo {
             cli_key,
-            name: Name::try_from(self.name.chars().take(16).collect::<String>().as_str()).unwrap_or_default(),
+            name: Name::try_from(self.name.chars().take(16).collect::<String>().as_str())
+                .unwrap_or_default(),
             added: self.added,
             last_used: self.last_used,
-            last_ip: heapless::String::try_from(self.last_ip.as_deref().unwrap_or("")).unwrap_or_default(),
+            last_ip: heapless::String::try_from(self.last_ip.as_deref().unwrap_or(""))
+                .unwrap_or_default(),
         }
     }
 }
@@ -488,7 +545,9 @@ impl Login {
 impl Logins {
     fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).with_context(|| format!("reading {}", path.display())),
+            Ok(text) => {
+                serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
@@ -505,18 +564,30 @@ impl Logins {
     pub fn add(&mut self, device: &Key, cli: &Key, name: &str, now: u64) {
         let list = self.devices.entry(hex(device)).or_default();
         list.retain(|l| l.cli_key != hex(cli));
-        list.push(Login { cli_key: hex(cli), name: name.to_string(), added: now, last_used: None, last_ip: None });
+        list.push(Login {
+            cli_key: hex(cli),
+            name: name.to_string(),
+            added: now,
+            last_used: None,
+            last_ip: None,
+        });
     }
 
     /// Whether `cli` may use `device` now. Drops logins that have expired.
     pub fn allowed(&mut self, device: &Key, cli: &Key, now: u64) -> bool {
         let Some(list) = self.devices.get_mut(&hex(device)) else { return false };
-        list.retain(|l| now.saturating_sub(l.last_used.unwrap_or(l.added)) < LOGIN_EXPIRY.as_secs());
+        list.retain(|l| {
+            now.saturating_sub(l.last_used.unwrap_or(l.added)) < LOGIN_EXPIRY.as_secs()
+        });
         list.iter().any(|l| l.cli_key == hex(cli))
     }
 
     fn used(&mut self, device: &Key, cli: &Key, now: u64, ip: &str) {
-        if let Some(login) = self.devices.get_mut(&hex(device)).and_then(|l| l.iter_mut().find(|l| l.cli_key == hex(cli))) {
+        if let Some(login) = self
+            .devices
+            .get_mut(&hex(device))
+            .and_then(|l| l.iter_mut().find(|l| l.cli_key == hex(cli)))
+        {
             login.last_used = Some(now);
             login.last_ip = Some(ip.to_string());
         }
@@ -541,7 +612,9 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, bytes: &[u8]) -> Resu
 
 fn load_or_make_key(path: &Path) -> Result<Key> {
     match std::fs::read(path) {
-        Ok(bytes) => bytes.try_into().map_err(|_| anyhow!("{} isn't a 32-byte key", path.display())),
+        Ok(bytes) => {
+            bytes.try_into().map_err(|_| anyhow!("{} isn't a 32-byte key", path.display()))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let mut key = [0u8; 32];
             getrandom::fill(&mut key).map_err(|e| anyhow!("no randomness: {e}"))?;

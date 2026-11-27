@@ -56,12 +56,7 @@ const SYSTEM: &[Setting] = &[
     Setting { label: "DATE", kind: Kind::Date },
     Setting {
         label: "UTC",
-        kind: Kind::Number {
-            min: -12 * 60,
-            max: 14 * 60,
-            step: 15,
-            format: format_utc_offset,
-        },
+        kind: Kind::Number { min: -12 * 60, max: 14 * 60, step: 15, format: format_utc_offset },
     },
     Setting { label: "NTP", kind: Kind::Toggle },
     Setting { label: "LOGOUT", kind: Kind::Action("ALL") },
@@ -204,11 +199,7 @@ impl Default for Menu {
 impl Menu {
     /// At the first item of the main page.
     pub const fn new() -> Self {
-        Self {
-            page: Page::Main,
-            cursor: 0,
-            edit: None,
-        }
+        Self { page: Page::Main, cursor: 0, edit: None }
     }
 
     /// Whether a value is being edited.
@@ -245,8 +236,12 @@ impl Menu {
             let kind = settings.list()[i].kind;
             match press {
                 (Button::A, Press::Down | Press::Repeat) => edit.value.adjust(&kind, edit.field, 1),
-                (Button::B, Press::Down | Press::Repeat) => edit.value.adjust(&kind, edit.field, -1),
-                (Button::C, Press::Short) if edit.field + 1 < edit.value.fields() => edit.field += 1,
+                (Button::B, Press::Down | Press::Repeat) => {
+                    edit.value.adjust(&kind, edit.field, -1)
+                }
+                (Button::C, Press::Short) if edit.field + 1 < edit.value.fields() => {
+                    edit.field += 1
+                }
                 (Button::C, Press::Short) => {
                     settings.set(i, edit.value);
                     self.edit = None;
@@ -424,7 +419,6 @@ mod tests {
         short(&mut menu, Button::C, &mut src); // edit again…
         short(&mut menu, Button::A, &mut src);
         short(&mut menu, Button::D, &mut src); // …and cancel
-        drop(src);
         assert!(fake.on);
         assert_eq!(fake.choice, 2);
     }
@@ -447,7 +441,8 @@ mod tests {
     fn set_the_time_on_the_device() {
         let mut clock = WallClock::new();
         clock.set_utc_offset_min(60);
-        let mut system = System { clock: &mut clock, now_ms: 5000, ntp: &mut true, action: &mut None };
+        let mut system =
+            System { clock: &mut clock, now_ms: 5000, ntp: &mut true, action: &mut None };
         let mut src = Sources { app: None, system: &mut system };
         let mut menu = Menu::new();
         short(&mut menu, Button::C, &mut src); // SYSTEM
@@ -458,7 +453,6 @@ mod tests {
         short(&mut menu, Button::C, &mut src); // → minutes
         short(&mut menu, Button::B, &mut src); // 00 → 59 (wraps)
         short(&mut menu, Button::C, &mut src); // save
-        drop(src);
         let t = clock.local(5000).expect("clock is set now");
         assert_eq!((t.hour, t.minute, t.second), (7, 59, 0));
         assert_eq!((t.year, t.month, t.day), (2026, 1, 1), "default date");
@@ -467,7 +461,8 @@ mod tests {
     #[test]
     fn set_the_date_keeps_the_time() {
         let mut clock = WallClock::new();
-        let start = DateTime { year: 2026, month: 3, day: 10, hour: 14, minute: 20, second: 0, weekday: 0 };
+        let start =
+            DateTime { year: 2026, month: 3, day: 10, hour: 14, minute: 20, second: 0, weekday: 0 };
         clock.set_local(0, &start);
         let mut system = System { clock: &mut clock, now_ms: 0, ntp: &mut true, action: &mut None };
         let mut src = Sources { app: None, system: &mut system };
@@ -479,7 +474,6 @@ mod tests {
         short(&mut menu, Button::C, &mut src); // month
         short(&mut menu, Button::C, &mut src); // year
         short(&mut menu, Button::C, &mut src); // save
-        drop(src);
         let t = clock.local(0).unwrap();
         assert_eq!((t.day, t.month, t.hour, t.minute), (11, 3, 14, 20));
     }

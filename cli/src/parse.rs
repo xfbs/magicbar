@@ -15,18 +15,20 @@ pub fn value(text: &str, setting: &SettingInfo) -> Result<Value> {
             _ => bail!("expected on or off, got {text:?}"),
         }),
         Kind::Choice(options) => {
-            let i = options
-                .iter()
-                .position(|o| o.eq_ignore_ascii_case(t))
-                .ok_or_else(|| anyhow::anyhow!("expected one of {}", options.join(", ").to_lowercase()))?;
+            let i = options.iter().position(|o| o.eq_ignore_ascii_case(t)).ok_or_else(|| {
+                anyhow::anyhow!("expected one of {}", options.join(", ").to_lowercase())
+            })?;
             Value::Choice(i as u8)
         }
         Kind::Number { min, max, step } => {
             // The time zone is stored in minutes but shown as hours (`+1`, `-3:30`).
-            let n = if setting.app.eq_ignore_ascii_case("SYSTEM") && setting.label.eq_ignore_ascii_case("UTC") {
+            let n = if setting.app.eq_ignore_ascii_case("SYSTEM")
+                && setting.label.eq_ignore_ascii_case("UTC")
+            {
                 utc_offset(t)?
             } else {
-                t.parse::<i32>().map_err(|_| anyhow::anyhow!("expected a whole number, got {text:?}"))?
+                t.parse::<i32>()
+                    .map_err(|_| anyhow::anyhow!("expected a whole number, got {text:?}"))?
             };
             if !(*min..=*max).contains(&n) || (n - min) % step != 0 {
                 bail!("{n} is out of range ({min}..{max}, steps of {step})");
@@ -34,7 +36,8 @@ pub fn value(text: &str, setting: &SettingInfo) -> Result<Value> {
             Value::Number(n)
         }
         Kind::Time => {
-            let (h, m) = t.split_once(':').ok_or_else(|| anyhow::anyhow!("expected HH:MM, got {text:?}"))?;
+            let (h, m) =
+                t.split_once(':').ok_or_else(|| anyhow::anyhow!("expected HH:MM, got {text:?}"))?;
             let (hour, minute): (u8, u8) = (h.parse()?, m.parse()?);
             if hour > 23 || minute > 59 {
                 bail!("{text:?} is not a time of day");
@@ -46,11 +49,7 @@ pub fn value(text: &str, setting: &SettingInfo) -> Result<Value> {
             let [a, b, c] = parts.as_slice() else { bail!("expected YYYY-MM-DD, got {text:?}") };
             // YYYY-MM-DD, or DD.MM.YYYY.
             let (y, m, d) = if a.len() == 4 { (a, b, c) } else { (c, b, a) };
-            Value::Date {
-                year: y.parse()?,
-                month: m.parse()?,
-                day: d.parse()?,
-            }
+            Value::Date { year: y.parse()?, month: m.parse()?, day: d.parse()? }
         }
     })
 }
@@ -63,7 +62,8 @@ fn utc_offset(text: &str) -> Result<i32> {
         _ => (1, text),
     };
     let (h, m) = rest.split_once(':').unwrap_or((rest, "0"));
-    let bad = || anyhow::anyhow!("expected an offset from UTC in hours, like +1 or -3:30, got {text:?}");
+    let bad =
+        || anyhow::anyhow!("expected an offset from UTC in hours, like +1 or -3:30, got {text:?}");
     let (h, m): (i32, i32) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
     if m >= 60 {
         return Err(bad());
@@ -146,7 +146,8 @@ mod tests {
 
     #[test]
     fn choices_by_name() {
-        let options = ["DAILY", "WKDAY", "WKEND"].map(|o| Label::try_from(o).unwrap()).into_iter().collect();
+        let options =
+            ["DAILY", "WKDAY", "WKEND"].map(|o| Label::try_from(o).unwrap()).into_iter().collect();
         let s = setting("ALARM", "DAYS", Kind::Choice(options));
         assert_eq!(value("wkend", &s).unwrap(), Value::Choice(2));
         assert!(value("sometimes", &s).is_err());
@@ -194,7 +195,10 @@ mod tests {
     #[test]
     fn durations_and_times() {
         assert_eq!(duration(Duration::from_secs(5)), "5s");
-        assert_eq!(duration(Duration::from_secs(3 * 86_400 + 4 * 3600 + 5 * 60 + 6)), "3d 4h 5m 6s");
+        assert_eq!(
+            duration(Duration::from_secs(3 * 86_400 + 4 * 3600 + 5 * 60 + 6)),
+            "3d 4h 5m 6s"
+        );
         assert_eq!(device_time(None, 0), "not set");
         assert_eq!(device_time(Some(1_700_000_000_000), 60), "2023-11-14 23:13:20 +01:00");
     }

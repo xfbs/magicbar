@@ -68,7 +68,13 @@ where
 }
 
 /// Draw `text` in `font` with its top-left corner at `at`.
-pub fn draw_in<D>(font: &MonoFont, text: &str, color: Rgb888, at: Point, target: &mut D) -> Result<(), D::Error>
+pub fn draw_in<D>(
+    font: &MonoFont,
+    text: &str,
+    color: Rgb888,
+    at: Point,
+    target: &mut D,
+) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb888>,
 {
@@ -109,7 +115,12 @@ where
 }
 
 /// Like [`draw_digit_groups`], with a choice of separator.
-pub fn draw_digit_groups_with<D>(groups: &[&str], sep: Sep, color: Rgb888, target: &mut D) -> Result<(), D::Error>
+pub fn draw_digit_groups_with<D>(
+    groups: &[&str],
+    sep: Sep,
+    color: Rgb888,
+    target: &mut D,
+) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb888>,
 {
@@ -155,11 +166,7 @@ impl Marquee {
                 break;
             }
         }
-        Self {
-            text: stored,
-            color,
-            started_ms: None,
-        }
+        Self { text: stored, color, started_ms: None }
     }
 
     /// The text.

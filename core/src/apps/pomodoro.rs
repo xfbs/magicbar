@@ -80,8 +80,12 @@ const AUTO: [Auto; 3] = [Auto::Breaks, Auto::All, Auto::Off];
 enum Run {
     /// Waiting for C.
     Idle,
-    Running { ends_ms: u64 },
-    Paused { left_ms: u64 },
+    Running {
+        ends_ms: u64,
+    },
+    Paused {
+        left_ms: u64,
+    },
 }
 
 /// The Pomodoro app.

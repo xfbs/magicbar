@@ -359,7 +359,10 @@ impl Request {
 }
 
 /// Encode `message` into `buf` (COBS, ending in `0`), returning the bytes to send.
-pub fn encode<'b, T: Serialize>(message: &T, buf: &'b mut [u8]) -> Result<&'b mut [u8], postcard::Error> {
+pub fn encode<'b, T: Serialize>(
+    message: &T,
+    buf: &'b mut [u8],
+) -> Result<&'b mut [u8], postcard::Error> {
     postcard::to_slice_cobs(message, buf)
 }
 
@@ -374,7 +377,9 @@ mod tests {
     extern crate std;
     use super::*;
 
-    fn round_trip<T: Serialize + for<'de> Deserialize<'de> + PartialEq + core::fmt::Debug>(message: T) {
+    fn round_trip<T: Serialize + for<'de> Deserialize<'de> + PartialEq + core::fmt::Debug>(
+        message: T,
+    ) {
         let mut buf = [0u8; MAX_MESSAGE];
         let frame = encode(&message, &mut buf).unwrap();
         assert_eq!(frame.last(), Some(&0), "ends in 0");
@@ -430,7 +435,9 @@ mod tests {
             password: Password::try_from("y".repeat(64).as_str()).unwrap(),
         });
         round_trip(Response::Wifi(WifiInfo {
-            state: WifiState::Retrying(heapless::String::try_from("x".repeat(24).as_str()).unwrap()),
+            state: WifiState::Retrying(
+                heapless::String::try_from("x".repeat(24).as_str()).unwrap(),
+            ),
             ssid: Ssid::try_from("x".repeat(32).as_str()).unwrap(),
             ip: Some([255; 4]),
             rssi: Some(i16::MIN),

@@ -14,33 +14,33 @@ use core::ops::Range;
 use embassy_embedded_hal::adapter::BlockingAsync;
 use embassy_executor::Spawner;
 use embassy_rp::bind_interrupts;
-use embassy_rp::flash::{Blocking, Flash};
 use embassy_rp::dma;
+use embassy_rp::flash::{Blocking, Flash};
 use embassy_rp::peripherals::{DMA_CH3, PIO0, PIO1, TRNG, USB};
-use embassy_rp::trng::{self, Trng};
 use embassy_rp::pio::{self, Pio};
+use embassy_rp::trng::{self, Trng};
 use embassy_rp::usb::{self as rp_usb, Driver};
 use embassy_time::{Duration, Instant, Ticker};
 use galactic_unicorn::pico_synth::{AdsrPhase, Waveform};
 use galactic_unicorn::{AudioInterruptHandler, GalacticUnicorn, HEIGHT, WIDTH};
 use log::info;
+use magicbar_core::Rgb888;
 use magicbar_core::app::Manager;
 use magicbar_core::apps::{
     alarm::Alarm, clock::Clock, life::Life, network::Network, pomodoro::Pomodoro, status::Status, timer::Timer,
 };
-use magicbar_core::input::{Button, Buttons};
-use magicbar_core::net::{Credentials, Password, Ssid};
 use magicbar_core::identity::{self, PublicKey};
+use magicbar_core::input::{Button, Buttons};
 use magicbar_core::menu::SystemAction;
-use magicbar_core::net::ServerState;
-use magicbar_core::Rgb888;
-use magicbar_core::persist::{CODE_KEY, DEVICE_KEY, SERVER_KEY, Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY};
 use magicbar_core::net::ServerConfig;
+use magicbar_core::net::ServerState;
+use magicbar_core::net::{Credentials, Password, Ssid};
+use magicbar_core::persist::{CODE_KEY, DEVICE_KEY, SERVER_KEY, Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY};
 use magicbar_core::zone::{TimeZone, ZoneText};
 
 use crate::config::After;
-use magicbar_core::sound::{Play, Player};
 use magicbar_core::Framebuffer;
+use magicbar_core::sound::{Play, Player};
 use pico_graphics::PenRgb888;
 
 mod config;
@@ -140,7 +140,7 @@ async fn load_or_make_device_key<F>(store: &mut Store<F>, trng: &mut Trng<'stati
 where
     F: embedded_storage_async::nor_flash::NorFlash,
 {
-    let secret = match store.get(DEVICE_KEY).await {
+    match store.get(DEVICE_KEY).await {
         Ok(Some(Stored::SecretKey(secret))) => secret,
         other => {
             if let Err(e) = other {
@@ -154,8 +154,7 @@ where
             info!("made a new device key");
             secret
         }
-    };
-    secret
+    }
 }
 
 /// The driver's name for `button`.
@@ -214,7 +213,10 @@ async fn main(spawner: Spawner) {
     let mut network = Network::new();
     // Not random, but it only seeds the screensaver.
     let mut life = Life::new(Instant::now().as_ticks() as u32);
-    let mut manager = Manager::new([&mut clock, &mut alarm, &mut timer, &mut pomodoro, &mut status, &mut network, &mut life], Instant::now().as_millis());
+    let mut manager = Manager::new(
+        [&mut clock, &mut alarm, &mut timer, &mut pomodoro, &mut status, &mut network, &mut life],
+        Instant::now().as_millis(),
+    );
     set_clock_from_build_time(&mut manager);
     let loaded = store.load(&mut manager, Instant::now().as_millis()).await;
     info!("settings loaded: {loaded:?}");
@@ -252,10 +254,14 @@ async fn main(spawner: Spawner) {
     let mut ticker = Ticker::every(Duration::from_hz(60));
     loop {
         let now_ms = Instant::now().as_millis();
-        buttons.poll(now_ms, |b| unicorn.is_pressed(pin_for(b)), |event| {
-            info!("{:?} {:?}", event.button, event.press);
-            manager.handle(event, now_ms);
-        });
+        buttons.poll(
+            now_ms,
+            |b| unicorn.is_pressed(pin_for(b)),
+            |event| {
+                info!("{:?} {:?}", event.button, event.press);
+                manager.handle(event, now_ms);
+            },
+        );
 
         // Brightness applies to pixels written after it is set, so before `update`.
         unicorn.set_brightness(manager.brightness());
@@ -316,7 +322,10 @@ async fn main(spawner: Spawner) {
             // Not log reads (they'd log themselves forever), and never a password.
             if is_secret {
                 info!("request WifiSet (password not logged)");
-            } else if !matches!(request, magicbar_protocol::Request::Log { .. } | magicbar_protocol::Request::WifiScanResult(_)) {
+            } else if !matches!(
+                request,
+                magicbar_protocol::Request::Log { .. } | magicbar_protocol::Request::WifiScanResult(_)
+            ) {
                 info!("request {request:?}");
             }
             let (response, after) = if source == config::Source::Server && request.usb_only() {

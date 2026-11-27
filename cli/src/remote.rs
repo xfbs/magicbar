@@ -7,7 +7,9 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use magicbar_protocol::link::{self, CliToServer, Hello, LoginInfo, LoginResult, Refusal, Role, ServerToCli, Welcome};
+use magicbar_protocol::link::{
+    self, CliToServer, Hello, LoginInfo, LoginResult, Refusal, Role, ServerToCli, Welcome,
+};
 use magicbar_protocol::{Name, Request, Response, VERSION};
 use rand_core::OsRng;
 
@@ -29,23 +31,37 @@ pub struct Remote {
 impl Remote {
     /// Connect to the server at `address` (`host:port`, or `host` for the default port)
     /// whose key is `server_key`, as this CLI (`secret`), for `device`.
-    pub fn connect(address: &str, server_key: &[u8; 32], secret: &[u8; 32], device: [u8; 32], name: &str) -> Result<Self> {
-        let target = if address.contains(':') { address.to_string() } else { format!("{address}:{}", link::PORT) };
+    pub fn connect(
+        address: &str,
+        server_key: &[u8; 32],
+        secret: &[u8; 32],
+        device: [u8; 32],
+        name: &str,
+    ) -> Result<Self> {
+        let target = if address.contains(':') {
+            address.to_string()
+        } else {
+            format!("{address}:{}", link::PORT)
+        };
         let addr = target
             .to_socket_addrs()
             .with_context(|| format!("looking up {target}"))?
             .next()
             .with_context(|| format!("no address for {target}"))?;
-        let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT).with_context(|| format!("connecting to {target}"))?;
+        let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT)
+            .with_context(|| format!("connecting to {target}"))?;
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
         stream.set_nodelay(true)?;
 
         let mut hs = link::initiator::<OsRng>(secret, server_key).map_err(|e| anyhow!("{e:?}"))?;
         let mut buf = [0u8; link::MAX_FRAME];
-        let n = link::write_handshake(&mut hs, &Hello { protocol: VERSION, role: Role::Cli }, &mut buf).map_err(|e| anyhow!("{e:?}"))?;
+        let n =
+            link::write_handshake(&mut hs, &Hello { protocol: VERSION, role: Role::Cli }, &mut buf)
+                .map_err(|e| anyhow!("{e:?}"))?;
         write_frame(&mut stream, &buf[..n])?;
-        let reply = read_frame(&mut stream).context("the server hung up during the handshake (wrong server key?)")?;
+        let reply = read_frame(&mut stream)
+            .context("the server hung up during the handshake (wrong server key?)")?;
         let welcome: Welcome = link::read_handshake(&mut hs, &reply)
             .map_err(|_| anyhow!("the server at {target} doesn't have the key we expected"))?;
         if welcome.protocol != VERSION {
@@ -65,7 +81,8 @@ impl Remote {
         write_frame(&mut self.stream, &buf[..n])?;
         loop {
             let frame = read_frame(&mut self.stream).context("waiting for the server")?;
-            let answer = link::open::<ServerToCli>(&mut self.link, &frame).map_err(|e| anyhow!("{e:?}"))?;
+            let answer =
+                link::open::<ServerToCli>(&mut self.link, &frame).map_err(|e| anyhow!("{e:?}"))?;
             let got = match &answer {
                 ServerToCli::Response { id, .. }
                 | ServerToCli::Refused { id, .. }
@@ -105,7 +122,8 @@ impl Remote {
     /// Log in with a device's login code, as `label`. Waits until someone answers on
     /// the device (up to two minutes).
     pub fn login(&mut self, code: &str, label: &Name) -> Result<LoginResult> {
-        let code = heapless::String::try_from(code).map_err(|_| anyhow!("that's not a login code (XXXX-XXXX-XXXX)"))?;
+        let code = heapless::String::try_from(code)
+            .map_err(|_| anyhow!("that's not a login code (XXXX-XXXX-XXXX)"))?;
         self.stream.set_read_timeout(Some(LOGIN_TIMEOUT))?;
         let answer = self.call(|id| CliToServer::Login { id, code, name: label.clone() });
         self.stream.set_read_timeout(Some(TIMEOUT))?;
@@ -169,21 +187,38 @@ mod tests {
 
     /// A device on the server that vouches for `cli` and answers `Info` requests with
     /// a fixed `Done` (enough to see the round trip).
-    async fn device(addr: std::net::SocketAddr, secret: [u8; 32], server_key: [u8; 32], cli: [u8; 32]) {
+    async fn device(
+        addr: std::net::SocketAddr,
+        secret: [u8; 32],
+        server_key: [u8; 32],
+        cli: [u8; 32],
+    ) {
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         let mut hs = link::initiator::<OsRng>(&secret, &server_key).unwrap();
         let mut buf = [0u8; link::MAX_FRAME];
-        let n = link::write_handshake(&mut hs, &Hello { protocol: VERSION, role: Role::Device }, &mut buf).unwrap();
+        let n = link::write_handshake(
+            &mut hs,
+            &Hello { protocol: VERSION, role: Role::Device },
+            &mut buf,
+        )
+        .unwrap();
         write_frame(&mut stream, &buf[..n]).await.unwrap();
         let reply = read_frame(&mut stream).await.unwrap();
         let _: Welcome = link::read_handshake(&mut hs, &reply).unwrap();
         let (mut link, _) = link::finish(hs).unwrap();
-        let n = link::seal(&mut link, &FromDevice::AddLogin { cli_key: cli, name: Name::try_from("test").unwrap() }, &mut buf).unwrap();
+        let n = link::seal(
+            &mut link,
+            &FromDevice::AddLogin { cli_key: cli, name: Name::try_from("test").unwrap() },
+            &mut buf,
+        )
+        .unwrap();
         write_frame(&mut stream, &buf[..n]).await.unwrap();
         loop {
             let Ok(frame) = read_frame(&mut stream).await else { return };
             let reply = match link::open::<ToDevice>(&mut link, &frame).unwrap() {
-                ToDevice::Request { id, .. } => FromDevice::Response { id, response: Response::Done },
+                ToDevice::Request { id, .. } => {
+                    FromDevice::Response { id, response: Response::Done }
+                }
                 ToDevice::Ping => FromDevice::Pong,
                 _ => continue,
             };
@@ -203,7 +238,12 @@ mod tests {
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         let mut hs = link::initiator::<OsRng>(&secret, &server_key).unwrap();
         let mut buf = [0u8; link::MAX_FRAME];
-        let n = link::write_handshake(&mut hs, &Hello { protocol: VERSION, role: Role::Device }, &mut buf).unwrap();
+        let n = link::write_handshake(
+            &mut hs,
+            &Hello { protocol: VERSION, role: Role::Device },
+            &mut buf,
+        )
+        .unwrap();
         write_frame(&mut stream, &buf[..n]).await.unwrap();
         let reply = read_frame(&mut stream).await.unwrap();
         let _: Welcome = link::read_handshake(&mut hs, &reply).unwrap();
@@ -220,7 +260,9 @@ mod tests {
                     continue;
                 }
                 ToDevice::ConfirmLogin { id, .. } => FromDevice::LoginAnswer { id, accepted: true },
-                ToDevice::Request { id, .. } => FromDevice::Response { id, response: Response::Done },
+                ToDevice::Request { id, .. } => {
+                    FromDevice::Response { id, response: Response::Done }
+                }
                 ToDevice::Ping => FromDevice::Pong,
             };
             let n = link::seal(&mut link, &reply, &mut buf).unwrap();
@@ -247,11 +289,17 @@ mod tests {
         });
 
         // Not knowing the device yet: address nobody.
-        let mut remote = Remote::connect(&addr.to_string(), &server_key, &cli_secret, [0; 32], "desk").unwrap();
+        let mut remote =
+            Remote::connect(&addr.to_string(), &server_key, &cli_secret, [0; 32], "desk").unwrap();
         let label = Name::try_from("laptop").unwrap();
-        assert_eq!(remote.login(&code, &label).unwrap(), LoginResult::Accepted { device: device_key });
+        assert_eq!(
+            remote.login(&code, &label).unwrap(),
+            LoginResult::Accepted { device: device_key }
+        );
 
-        let mut remote = Remote::connect(&addr.to_string(), &server_key, &cli_secret, device_key, "desk").unwrap();
+        let mut remote =
+            Remote::connect(&addr.to_string(), &server_key, &cli_secret, device_key, "desk")
+                .unwrap();
         assert_eq!(remote.request(&Request::Info).unwrap(), Response::Done);
         let logins = remote.logins().unwrap();
         assert_eq!(logins.len(), 1);
@@ -286,16 +334,26 @@ mod tests {
         });
 
         // The CLI's own code, blocking, as on the command line.
-        let mut remote = Remote::connect(&addr.to_string(), &server_key, &cli_secret, device_key, "desk").unwrap();
+        let mut remote =
+            Remote::connect(&addr.to_string(), &server_key, &cli_secret, device_key, "desk")
+                .unwrap();
         assert_eq!(remote.request(&Request::Info).unwrap(), Response::Done);
 
         // A CLI the device never vouched for gets a helpful refusal.
-        let mut stranger = Remote::connect(&addr.to_string(), &server_key, &[7u8; 32], device_key, "desk").unwrap();
+        let mut stranger =
+            Remote::connect(&addr.to_string(), &server_key, &[7u8; 32], device_key, "desk")
+                .unwrap();
         let err = stranger.request(&Request::Info).unwrap_err().to_string();
         assert!(err.contains("magicbar usb login desk"), "{err}");
 
         // The wrong server key is caught at once.
-        let wrong = Remote::connect(&addr.to_string(), &public(&[9u8; 32]), &cli_secret, device_key, "desk");
+        let wrong = Remote::connect(
+            &addr.to_string(),
+            &public(&[9u8; 32]),
+            &cli_secret,
+            device_key,
+            "desk",
+        );
         assert!(wrong.is_err());
     }
 }

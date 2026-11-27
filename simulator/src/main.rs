@@ -16,7 +16,8 @@ use std::time::Instant;
 
 use magicbar_core::app::Manager;
 use magicbar_core::apps::{
-    alarm::Alarm, clock::Clock, life::Life, network::Network, pomodoro::Pomodoro, status::Status, timer::Timer,
+    alarm::Alarm, clock::Clock, life::Life, network::Network, pomodoro::Pomodoro, status::Status,
+    timer::Timer,
 };
 use magicbar_core::input::{Button, Buttons};
 use magicbar_core::net::{Reason, Ssid, WifiState, WifiStatus};
@@ -60,7 +61,10 @@ fn main() {
     let mut status = Status::new();
     let mut network = Network::new();
     let mut life = Life::new(std::process::id());
-    let mut manager = Manager::new([&mut clock, &mut alarm, &mut timer, &mut pomodoro, &mut status, &mut network, &mut life], 0);
+    let mut manager = Manager::new(
+        [&mut clock, &mut alarm, &mut timer, &mut pomodoro, &mut status, &mut network, &mut life],
+        0,
+    );
     // No audio: notes are printed instead.
     let mut player = Player::new();
     // The Mac's clock and time zone stand in for the CLI / server.
@@ -76,10 +80,14 @@ fn main() {
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
         let now_ms = start.elapsed().as_millis() as u64;
-        buttons.poll(now_ms, |b| window.is_key_down(key_for(b)), |event| {
-            println!("{:?} {:?}", event.button, event.press);
-            manager.handle(event, now_ms);
-        });
+        buttons.poll(
+            now_ms,
+            |b| window.is_key_down(key_for(b)),
+            |event| {
+                println!("{:?} {:?}", event.button, event.press);
+                manager.handle(event, now_ms);
+            },
+        );
         if window.is_key_pressed(Key::W, minifb::KeyRepeat::No) {
             wifi_state = (wifi_state + 1) % FAKE_WIFI_STATES;
             println!("fake wifi: {:?}", fake_wifi(wifi_state).state);
@@ -98,7 +106,12 @@ fn main() {
         if let Some(sound) = manager.take_sound() {
             player.start(sound, now_ms);
         }
-        player.poll(now_ms, |play| println!("♪ {} Hz, {} ms (voice {})", play.note.freq_hz, play.note.length_ms, play.voice));
+        player.poll(now_ms, |play| {
+            println!(
+                "♪ {} Hz, {} ms (voice {})",
+                play.note.freq_hz, play.note.length_ms, play.voice
+            )
+        });
         draw_leds(&fb, manager.brightness(), &mask, &mut pixels);
         window.update_with_buffer(&pixels, w, h).expect("draw window");
     }
@@ -151,7 +164,8 @@ fn draw_leds(fb: &Framebuffer, brightness: f32, mask: &[f32], out: &mut [u32]) {
             for (i, &cover) in mask.iter().enumerate() {
                 let (cx, cy) = (i % CELL, i / CELL);
                 let channel = |k: usize| (rgb[k] * cover) as u32;
-                out[(y * CELL + cy) * row_len + x * CELL + cx] = channel(0) << 16 | channel(1) << 8 | channel(2);
+                out[(y * CELL + cy) * row_len + x * CELL + cx] =
+                    channel(0) << 16 | channel(1) << 8 | channel(2);
             }
         }
     }

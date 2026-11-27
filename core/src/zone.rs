@@ -74,11 +74,7 @@ impl Default for TimeZone {
 impl TimeZone {
     /// UTC, no daylight saving.
     pub const fn utc() -> Self {
-        Self {
-            text: ZoneText::new(),
-            std_offset_s: 0,
-            dst: None,
-        }
+        Self { text: ZoneText::new(), std_offset_s: 0, dst: None }
     }
 
     /// A fixed offset from UTC, no daylight saving (e.g. set on the device by hand).
@@ -87,11 +83,7 @@ impl TimeZone {
         // POSIX offsets are UTC minus local: the sign is flipped.
         let (sign, m) = (if offset_min > 0 { '-' } else { '+' }, offset_min.unsigned_abs());
         let _ = core::fmt::write(&mut text, format_args!("<UTC>{sign}{}:{:02}", m / 60, m % 60));
-        Self {
-            text,
-            std_offset_s: offset_min * 60,
-            dst: None,
-        }
+        Self { text, std_offset_s: offset_min * 60, dst: None }
     }
 
     /// Parse a POSIX TZ string, e.g. `CET-1CEST,M3.5.0,M10.5.0/3`.
@@ -218,7 +210,10 @@ impl Parser<'_> {
         let start = self.i;
         let mut n: i32 = 0;
         while let Some(c @ b'0'..=b'9') = self.peek() {
-            n = n.checked_mul(10).and_then(|n| n.checked_add(i32::from(c - b'0'))).ok_or(ParseError)?;
+            n = n
+                .checked_mul(10)
+                .and_then(|n| n.checked_add(i32::from(c - b'0')))
+                .ok_or(ParseError)?;
             self.i += 1;
         }
         if self.i == start { Err(ParseError) } else { Ok(n) }
@@ -369,7 +364,17 @@ mod tests {
 
     #[test]
     fn refuses_nonsense() {
-        for bad in ["", "C", "CET", "CET-1CEST", "CET-1CEST,M13.5.0,M10.5.0", "CET-1CEST,M3.5.0", "CET-1 x", "<+01", "CET-200"] {
+        for bad in [
+            "",
+            "C",
+            "CET",
+            "CET-1CEST",
+            "CET-1CEST,M13.5.0,M10.5.0",
+            "CET-1CEST,M3.5.0",
+            "CET-1 x",
+            "<+01",
+            "CET-200",
+        ] {
             assert_eq!(TimeZone::parse(bad), Err(ParseError), "{bad:?}");
         }
         assert!(TimeZone::parse(&"A".repeat(MAX_LEN + 1)).is_err(), "too long to keep");

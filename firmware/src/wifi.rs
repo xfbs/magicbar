@@ -62,12 +62,8 @@ pub enum Command {
 /// Commands for the Wi-Fi task.
 pub static COMMANDS: Channel<CriticalSectionRawMutex, Command, 4> = Channel::new();
 
-static STATUS: Mutex<CriticalSectionRawMutex, RefCell<WifiStatus>> = Mutex::new(RefCell::new(WifiStatus {
-    state: WifiState::Starting,
-    ssid: Ssid::new(),
-    ip: None,
-    rssi: None,
-}));
+static STATUS: Mutex<CriticalSectionRawMutex, RefCell<WifiStatus>> =
+    Mutex::new(RefCell::new(WifiStatus { state: WifiState::Starting, ssid: Ssid::new(), ip: None, rssi: None }));
 
 /// How Wi-Fi is doing.
 pub fn status() -> WifiStatus {
@@ -96,10 +92,8 @@ struct ScanResults {
     networks: heapless::Vec<Found, MAX_SCAN>,
 }
 
-static SCAN: Mutex<CriticalSectionRawMutex, RefCell<ScanResults>> = Mutex::new(RefCell::new(ScanResults {
-    done: true,
-    networks: heapless::Vec::new(),
-}));
+static SCAN: Mutex<CriticalSectionRawMutex, RefCell<ScanResults>> =
+    Mutex::new(RefCell::new(ScanResults { done: true, networks: heapless::Vec::new() }));
 
 /// Ask for a scan: results are cleared now, so readers see "not done yet" at once.
 pub fn start_scan() {
@@ -173,7 +167,8 @@ pub async fn wifi_task(spawner: Spawner, p: Peripherals) -> ! {
     );
 
     static STATE: StaticCell<cyw43::State> = StaticCell::new();
-    let (net_device, mut control, runner) = cyw43::new(STATE.init(cyw43::State::new()), pwr, spi, firmware, nvram).await;
+    let (net_device, mut control, runner) =
+        cyw43::new(STATE.init(cyw43::State::new()), pwr, spi, firmware, nvram).await;
     spawner.spawn(chip_task(runner).unwrap());
     control.init(clm).await;
     // Mains powered: favour responsiveness over power.
@@ -187,12 +182,8 @@ pub async fn wifi_task(spawner: Spawner, p: Peripherals) -> ! {
     dhcp.retry_config.discover_timeout = smoltcp::time::Duration::from_secs(DHCP_RETRY_S);
     dhcp.retry_config.initial_request_timeout = smoltcp::time::Duration::from_secs(DHCP_RETRY_S);
     static RESOURCES: StaticCell<StackResources<4>> = StaticCell::new();
-    let (stack, runner) = embassy_net::new(
-        net_device,
-        Config::dhcpv4(dhcp),
-        RESOURCES.init(StackResources::new()),
-        RoscRng.next_u64(),
-    );
+    let (stack, runner) =
+        embassy_net::new(net_device, Config::dhcpv4(dhcp), RESOURCES.init(StackResources::new()), RoscRng.next_u64());
     spawner.spawn(net_task(runner).unwrap());
     spawner.spawn(crate::server::server_task(stack).unwrap());
     spawner.spawn(crate::ntp::ntp_task(stack).unwrap());
@@ -225,9 +216,11 @@ async fn run(control: &mut cyw43::Control<'static>, stack: Stack<'static>) -> ! 
         attempt += 1;
         info!("joining {:?} (attempt {attempt})", creds.ssid.as_str());
         update(|s| {
-            *s = WifiStatus { state: WifiState::Connecting { attempt }, ssid: creds.ssid.clone(), ..Default::default() };
+            *s =
+                WifiStatus { state: WifiState::Connecting { attempt }, ssid: creds.ssid.clone(), ..Default::default() };
         });
-        let options = if creds.is_open() { JoinOptions::new_open() } else { JoinOptions::new(creds.password.as_bytes()) };
+        let options =
+            if creds.is_open() { JoinOptions::new_open() } else { JoinOptions::new(creds.password.as_bytes()) };
 
         let started = Instant::now();
         let next = match control.join(&creds.ssid, options).await {
@@ -355,7 +348,7 @@ async fn scan(control: &mut cyw43::Control<'static>) {
     drop(scanner);
     SCAN.lock(|s| {
         let mut s = s.borrow_mut();
-        s.networks.sort_unstable_by(|a, b| b.rssi.cmp(&a.rssi));
+        s.networks.sort_unstable_by_key(|n| core::cmp::Reverse(n.rssi));
         s.done = true;
     });
     info!("scan done: {} networks", SCAN.lock(|s| s.borrow().networks.len()));

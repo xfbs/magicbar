@@ -97,16 +97,11 @@ pub async fn run(driver: Driver<'static, USB>) -> ! {
     let interface_number = interface.interface_number();
     interface.alt_setting(RESET_CLASS, RESET_SUBCLASS, RESET_PROTOCOL, None);
     drop(function);
-    builder.handler(RESET.init(ResetHandler {
-        interface: interface_number,
-    }));
+    builder.handler(RESET.init(ResetHandler { interface: interface_number }));
 
     // Config interface: vendor specific, one bulk endpoint each way.
-    let mut function = builder.function(
-        protocol::INTERFACE_CLASS,
-        protocol::INTERFACE_SUBCLASS,
-        protocol::INTERFACE_PROTOCOL,
-    );
+    let mut function =
+        builder.function(protocol::INTERFACE_CLASS, protocol::INTERFACE_SUBCLASS, protocol::INTERFACE_PROTOCOL);
     let mut interface = function.interface();
     let mut alt = interface.alt_setting(
         protocol::INTERFACE_CLASS,

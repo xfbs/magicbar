@@ -18,6 +18,7 @@
 //! The random number generator is a type parameter: the device brings its own, the
 //! CLI and server use the operating system's (feature `host`).
 
+use clatter::bytearray::SensitiveByteArray;
 use clatter::crypto::cipher::ChaChaPoly;
 use clatter::crypto::dh::X25519;
 use clatter::crypto::hash::Blake2s;
@@ -25,7 +26,6 @@ use clatter::handshakepattern::noise_ik;
 use clatter::traits::{Handshaker, Rng};
 use clatter::transportstate::TransportState;
 use clatter::{KeyPair, NqHandshakeCore};
-use clatter::bytearray::SensitiveByteArray;
 use serde::{Deserialize, Serialize};
 
 use crate::{Name, Request, Response};
@@ -67,8 +67,16 @@ fn keypair(secret: &[u8; 32]) -> KeyPair<[u8; 32], SensitiveByteArray<[u8; 32]>>
 /// Start a handshake as a device or CLI: `secret` is ours, `server` the server's
 /// public key.
 pub fn initiator<R: Rng>(secret: &[u8; 32], server: &[u8; 32]) -> Result<Handshake<R>, LinkError> {
-    Handshake::<R>::new(noise_ik(), PROLOGUE, true, Some(keypair(secret)), None, Some(*server), None)
-        .map_err(|_| LinkError::Handshake)
+    Handshake::<R>::new(
+        noise_ik(),
+        PROLOGUE,
+        true,
+        Some(keypair(secret)),
+        None,
+        Some(*server),
+        None,
+    )
+    .map_err(|_| LinkError::Handshake)
 }
 
 /// Answer a handshake as the server.
@@ -89,7 +97,10 @@ pub fn write_handshake<R: Rng, T: Serialize>(
 }
 
 /// Read a handshake message and decode its payload.
-pub fn read_handshake<R: Rng, T: for<'de> Deserialize<'de>>(hs: &mut Handshake<R>, message: &[u8]) -> Result<T, LinkError> {
+pub fn read_handshake<R: Rng, T: for<'de> Deserialize<'de>>(
+    hs: &mut Handshake<R>,
+    message: &[u8],
+) -> Result<T, LinkError> {
     let mut plain = [0u8; 128];
     let n = hs.read_message(message, &mut plain).map_err(|_| LinkError::Handshake)?;
     postcard::from_bytes(&plain[..n]).map_err(|_| LinkError::Encoding)
@@ -104,7 +115,11 @@ pub fn finish<R: Rng>(hs: Handshake<R>) -> Result<(Transport, [u8; 32]), LinkErr
 }
 
 /// Encrypt `message` (postcard) into `out`, returning the frame's length.
-pub fn seal<T: Serialize>(link: &mut Transport, message: &T, out: &mut [u8]) -> Result<usize, LinkError> {
+pub fn seal<T: Serialize>(
+    link: &mut Transport,
+    message: &T,
+    out: &mut [u8],
+) -> Result<usize, LinkError> {
     let mut plain = [0u8; MAX_FRAME];
     let plain = postcard::to_slice(message, &mut plain).map_err(|_| LinkError::Encoding)?;
     let n = link.send(plain, out).map_err(|_| LinkError::Crypto)?;
@@ -115,7 +130,10 @@ pub fn seal<T: Serialize>(link: &mut Transport, message: &T, out: &mut [u8]) -> 
 }
 
 /// Decrypt a frame and decode the message.
-pub fn open<T: for<'de> Deserialize<'de>>(link: &mut Transport, frame: &[u8]) -> Result<T, LinkError> {
+pub fn open<T: for<'de> Deserialize<'de>>(
+    link: &mut Transport,
+    frame: &[u8],
+) -> Result<T, LinkError> {
     let mut plain = [0u8; MAX_FRAME];
     let n = link.receive(frame, &mut plain).map_err(|_| LinkError::Crypto)?;
     postcard::from_bytes(&plain[..n]).map_err(|_| LinkError::Encoding)
@@ -186,6 +204,9 @@ pub enum ToDevice {
 }
 
 /// Device → server.
+// `Response` is much bigger than the rest, but there's no heap on the device to box
+// it in, and only one of these exists at a time.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FromDevice {
     /// The answer to [`ToDevice::Request`] `id`.
@@ -472,7 +493,11 @@ mod tests {
         assert_eq!(normalize_code("7Q2K-M9XD-4H60"), None, "0 isn't used");
         assert_eq!(normalize_code("7Q2K-M9XD"), None, "too short");
         assert_eq!(format_code("7Q2KM9XD4H6P").as_str(), "7Q2K-M9XD-4H6P");
-        assert_eq!(CODE_ALPHABET.iter().collect::<std::collections::BTreeSet<_>>().len(), 32, "no repeats");
+        assert_eq!(
+            CODE_ALPHABET.iter().collect::<std::collections::BTreeSet<_>>().len(),
+            32,
+            "no repeats"
+        );
     }
 
     #[test]

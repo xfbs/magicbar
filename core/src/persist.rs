@@ -104,7 +104,8 @@ const TAG_CODE: u8 = 21;
 impl<'a> StoredValue<'a> for Stored {
     fn serialize_into(&self, buffer: &mut [u8]) -> Result<usize, SerializationError> {
         let mut bytes = heapless::Vec::<u8, 112>::new();
-        let mut put = |b: &[u8]| bytes.extend_from_slice(b).map_err(|_| SerializationError::InvalidData);
+        let mut put =
+            |b: &[u8]| bytes.extend_from_slice(b).map_err(|_| SerializationError::InvalidData);
         match self {
             Stored::Zone(text) => {
                 put(&[TAG_ZONE, text.len() as u8])?;
@@ -174,18 +175,21 @@ impl<'a> StoredValue<'a> for Stored {
             }
             TAG_ZONE => {
                 let len = usize::from(take(1)?[0]);
-                let text = core::str::from_utf8(&rest[1..].get(..len).ok_or(BAD)?).map_err(|_| BAD)?;
+                let text =
+                    core::str::from_utf8(rest[1..].get(..len).ok_or(BAD)?).map_err(|_| BAD)?;
                 (Stored::Zone(ZoneText::try_from(text).map_err(|_| BAD)?), 2 + len)
             }
             TAG_CODE => {
                 let len = usize::from(take(1)?[0]);
-                let text = core::str::from_utf8(rest.get(1..1 + len).ok_or(BAD)?).map_err(|_| BAD)?;
+                let text =
+                    core::str::from_utf8(rest.get(1..1 + len).ok_or(BAD)?).map_err(|_| BAD)?;
                 (Stored::Code(LoginCode::try_from(text).map_err(|_| BAD)?), 2 + len)
             }
             TAG_SERVER => {
                 let key: [u8; 32] = take(32)?.try_into().map_err(|_| BAD)?;
                 let len = usize::from(*rest.get(32).ok_or(BAD)?);
-                let address = core::str::from_utf8(rest.get(33..33 + len).ok_or(BAD)?).map_err(|_| BAD)?;
+                let address =
+                    core::str::from_utf8(rest.get(33..33 + len).ok_or(BAD)?).map_err(|_| BAD)?;
                 let address = Address::try_from(address).map_err(|_| BAD)?;
                 (Stored::Server(ServerConfig { address, key }), 34 + len)
             }
@@ -339,11 +343,7 @@ impl<F: NorFlash> Store<F> {
     /// Use `range` of `flash` (whole erase blocks, at least two).
     pub fn new(flash: F, range: Range<u32>) -> Self {
         let map = MapStorage::new(flash, MapConfig::new(range.clone()), Cache::new_uncached());
-        Self {
-            map: Some(map),
-            range,
-            buffer: [0; 128],
-        }
+        Self { map: Some(map), range, buffer: [0; 128] }
     }
 
     fn map(&mut self) -> &mut Map<F> {
@@ -354,7 +354,8 @@ impl<F: NorFlash> Store<F> {
     pub async fn erase(&mut self) -> Result<(), Error> {
         let (mut flash, _) = self.map.take().expect("map is always put back").destroy();
         let result = flash.erase(self.range.start, self.range.end).await.map_err(|_| Error::Flash);
-        self.map = Some(MapStorage::new(flash, MapConfig::new(self.range.clone()), Cache::new_uncached()));
+        self.map =
+            Some(MapStorage::new(flash, MapConfig::new(self.range.clone()), Cache::new_uncached()));
         result
     }
 
@@ -374,7 +375,11 @@ impl<F: NorFlash> Store<F> {
     /// Put saved settings back into `manager`, and the saved time if it is later than
     /// what the clock says (it is set from the build time before this). An unreadable
     /// area is erased, so a bad flash never stops the device from starting.
-    pub async fn load<const N: usize>(&mut self, manager: &mut Manager<'_, N>, now_ms: u64) -> Loaded {
+    pub async fn load<const N: usize>(
+        &mut self,
+        manager: &mut Manager<'_, N>,
+        now_ms: u64,
+    ) -> Loaded {
         let mut loaded = Loaded::default();
         for (key, _) in manager.snapshot() {
             match self.get(key).await {
@@ -419,7 +424,9 @@ impl<F: NorFlash> Store<F> {
 pub(crate) mod tests {
     use super::*;
     use embassy_futures::block_on;
-    use embedded_storage_async::nor_flash::{ErrorType, NorFlashError, NorFlashErrorKind, ReadNorFlash};
+    use embedded_storage_async::nor_flash::{
+        ErrorType, NorFlashError, NorFlashErrorKind, ReadNorFlash,
+    };
 
     /// NOR flash in memory: erase sets 0xFF, writes can only clear bits.
     pub struct MemFlash(pub Vec<u8>);
@@ -474,7 +481,11 @@ pub(crate) mod tests {
     fn keys_differ_and_are_stable() {
         assert_ne!(key("ALARM", "TIME"), key("CLOCK", "TIME"));
         assert_ne!(key("AB", "C"), key("A", "BC"), "the slash separates");
-        assert_eq!(key("ALARM", "TIME"), 0xfef7_defe, "standard FNV-1a; changing it loses everyone's settings");
+        assert_eq!(
+            key("ALARM", "TIME"),
+            0xfef7_defe,
+            "standard FNV-1a; changing it loses everyone's settings"
+        );
     }
 
     #[test]
@@ -494,7 +505,10 @@ pub(crate) mod tests {
             }),
             Stored::Wifi(Credentials { ssid: Ssid::new(), password: Password::new() }),
             Stored::SecretKey([0xa5; 32]),
-            Stored::Server(ServerConfig { address: Address::try_from("x".repeat(64).as_str()).unwrap(), key: [7; 32] }),
+            Stored::Server(ServerConfig {
+                address: Address::try_from("x".repeat(64).as_str()).unwrap(),
+                key: [7; 32],
+            }),
             Stored::Server(ServerConfig { address: Address::new(), key: [0; 32] }),
             Stored::Code(LoginCode::try_from("7Q2K-M9XD-4H6P").unwrap()),
         ];
@@ -516,7 +530,11 @@ pub(crate) mod tests {
                 store.save(1, Stored::Setting(Value::Number(n))).await.unwrap();
             }
             store.save(2, Stored::UnixMs(5)).await.unwrap();
-            assert_eq!(store.get(1).await, Ok(Some(Stored::Setting(Value::Number(1999)))), "old values reclaimed");
+            assert_eq!(
+                store.get(1).await,
+                Ok(Some(Stored::Setting(Value::Number(1999)))),
+                "old values reclaimed"
+            );
             assert_eq!(store.get(2).await, Ok(Some(Stored::UnixMs(5))));
         });
     }
@@ -551,7 +569,8 @@ pub(crate) mod tests {
             {
                 let (mut clock, mut alarm, mut timer) = (Clock::new(), Alarm::new(), Timer::new());
                 let (mut status, mut life) = (Status::new(), Life::new(1));
-                let mut m = Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut life], 0);
+                let mut m =
+                    Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut life], 0);
                 m.clock_mut().set(0, 1_000_000_000_000);
                 let mut saver = Saver::new(m.snapshot());
 
@@ -560,7 +579,8 @@ pub(crate) mod tests {
                 alarm.set(1, Value::Time { hour: 6, minute: 45 });
                 timer.set(0, Value::Number(25));
                 clock.set(0, Value::Toggle(false));
-                let mut m = Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut life], 0);
+                let mut m =
+                    Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut life], 0);
                 m.clock_mut().set(0, 1_000_000_000_000);
                 m.clock_mut().set_utc_offset_min(60);
                 for _ in 0..3 {
@@ -586,14 +606,23 @@ pub(crate) mod tests {
             // Reboot: fresh apps with defaults, clock from an older build time.
             let (mut clock, mut alarm, mut timer) = (Clock::new(), Alarm::new(), Timer::new());
             let (mut status, mut life) = (Status::new(), Life::new(1));
-            let mut m = Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut life], 0);
+            let mut m =
+                Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut life], 0);
             m.clock_mut().set(0, 1_000_000_000_000);
             let mut store = Store::new(flash, 0..16 * 4096);
             let loaded = store.load(&mut m, 0).await;
             assert_eq!(loaded, Loaded { settings: 5, time: true, erased: false });
-            assert_eq!(m.clock().unix_ms(0), Some(1_000_000_500_000), "saved time is later than the build");
+            assert_eq!(
+                m.clock().unix_ms(0),
+                Some(1_000_000_500_000),
+                "saved time is later than the build"
+            );
             assert!(m.clock().zone().has_dst(), "the zone with its daylight-saving rule");
-            assert_eq!(m.clock().utc_offset_min(0), 120, "the saved time, 2001-09-09, is summer: UTC+2");
+            assert_eq!(
+                m.clock().utc_offset_min(0),
+                120,
+                "the saved time, 2001-09-09, is summer: UTC+2"
+            );
             let steps = f32::from(crate::levels::STEPS);
             assert_eq!(m.brightness(), (steps / 2.0 + 3.0) / steps);
             drop(m);
@@ -662,7 +691,10 @@ pub(crate) mod tests {
     fn wifi_credentials_survive_and_can_be_forgotten() {
         block_on(async {
             let mut store = Store::new(erased_flash(4), 0..4 * 4096);
-            let home = Credentials { ssid: Ssid::try_from("home").unwrap(), password: Password::try_from("correct horse").unwrap() };
+            let home = Credentials {
+                ssid: Ssid::try_from("home").unwrap(),
+                password: Password::try_from("correct horse").unwrap(),
+            };
             store.save(WIFI_KEY, Stored::Wifi(home.clone())).await.unwrap();
             assert_eq!(store.get(WIFI_KEY).await, Ok(Some(Stored::Wifi(home))));
             let forgotten = Credentials { ssid: Ssid::new(), password: Password::new() };

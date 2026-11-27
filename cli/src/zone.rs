@@ -22,7 +22,9 @@ pub fn lookup(name: &str) -> Result<String> {
         for dir in ["/usr/share/zoneinfo", "/var/db/timezone/zoneinfo"] {
             let path = Path::new(dir).join(name);
             if let Ok(data) = std::fs::read(&path) {
-                return footer(&data).with_context(|| format!("{} has no TZ rule (old zone file?)", path.display()));
+                return footer(&data).with_context(|| {
+                    format!("{} has no TZ rule (old zone file?)", path.display())
+                });
             }
         }
         if name.contains('/') {
@@ -66,7 +68,10 @@ mod tests {
     fn tz_strings_pass_through() {
         assert_eq!(lookup("GMT0BST,M3.5.0/1,M10.5.0").unwrap(), "GMT0BST,M3.5.0/1,M10.5.0");
         assert_eq!(lookup("IST-5:30").unwrap(), "IST-5:30", "no rule, no slash");
-        assert_eq!(lookup("<-02>2<-01>,M3.5.0/-1,M10.5.0/0").unwrap(), "<-02>2<-01>,M3.5.0/-1,M10.5.0/0");
+        assert_eq!(
+            lookup("<-02>2<-01>,M3.5.0/-1,M10.5.0/0").unwrap(),
+            "<-02>2<-01>,M3.5.0/-1,M10.5.0/0"
+        );
     }
 
     #[test]

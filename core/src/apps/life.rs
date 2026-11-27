@@ -156,9 +156,9 @@ mod tests {
 
     fn alive(life: &Life) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                if life.cells[y][x] > 0 {
+        for (y, row) in life.cells.iter().enumerate() {
+            for (x, &cell) in row.iter().enumerate() {
+                if cell > 0 {
                     out.push((x, y));
                 }
             }
@@ -169,9 +169,7 @@ mod tests {
     #[test]
     fn blinker_oscillates() {
         let mut life = empty();
-        for x in 10..13 {
-            life.cells[5][x] = 1;
-        }
+        life.cells[5][10..13].fill(1);
         life.step();
         assert_eq!(alive(&life), [(11, 4), (11, 5), (11, 6)]);
     }

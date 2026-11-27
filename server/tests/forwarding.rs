@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use magicbar_protocol::link::{self, CliToServer, FromDevice, Hello, Refusal, Role, ServerToCli, ToDevice, Welcome};
+use magicbar_protocol::link::{
+    self, CliToServer, FromDevice, Hello, Refusal, Role, ServerToCli, ToDevice, Welcome,
+};
 use magicbar_protocol::{Address, Name, Request, Response, VERSION};
 use magicbar_server::{Server, read_frame, write_frame};
 use rand_core::OsRng;
@@ -15,7 +17,12 @@ fn public(secret: &[u8; 32]) -> [u8; 32] {
 }
 
 /// Connect and do the handshake as `role`.
-async fn connect(addr: std::net::SocketAddr, secret: &[u8; 32], server: &[u8; 32], role: Role) -> (TcpStream, link::Transport) {
+async fn connect(
+    addr: std::net::SocketAddr,
+    secret: &[u8; 32],
+    server: &[u8; 32],
+    role: Role,
+) -> (TcpStream, link::Transport) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let mut hs = link::initiator::<OsRng>(secret, server).unwrap();
     let mut buf = [0u8; link::MAX_FRAME];
@@ -33,7 +40,10 @@ async fn send<T: serde::Serialize>(stream: &mut TcpStream, link: &mut link::Tran
     write_frame(stream, &buf[..n]).await.unwrap();
 }
 
-async fn recv<T: for<'de> serde::Deserialize<'de>>(stream: &mut TcpStream, link: &mut link::Transport) -> T {
+async fn recv<T: for<'de> serde::Deserialize<'de>>(
+    stream: &mut TcpStream,
+    link: &mut link::Transport,
+) -> T {
     let frame = read_frame(stream).await.unwrap();
     link::open(link, &frame).unwrap()
 }
@@ -51,7 +61,12 @@ async fn fake_device(mut stream: TcpStream, mut link: link::Transport) {
     }
 }
 
-async fn forward(stream: &mut TcpStream, link: &mut link::Transport, device: [u8; 32], request: Request) -> ServerToCli {
+async fn forward(
+    stream: &mut TcpStream,
+    link: &mut link::Transport,
+    device: [u8; 32],
+    request: Request,
+) -> ServerToCli {
     send(stream, link, &CliToServer::Forward { id: 1, device, request }).await;
     recv(stream, link).await
 }
@@ -118,7 +133,12 @@ async fn offline_devices_and_strangers() {
     // Log in, then let the device go away.
     {
         let (mut d, mut dl) = connect(addr, &device_secret, &server_key, Role::Device).await;
-        send(&mut d, &mut dl, &FromDevice::AddLogin { cli_key: cli, name: Name::try_from("laptop").unwrap() }).await;
+        send(
+            &mut d,
+            &mut dl,
+            &FromDevice::AddLogin { cli_key: cli, name: Name::try_from("laptop").unwrap() },
+        )
+        .await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     for _ in 0..50 {
@@ -138,7 +158,8 @@ async fn offline_devices_and_strangers() {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let mut hs = link::initiator::<OsRng>(&cli_secret, &public(&[9u8; 32])).unwrap();
     let mut buf = [0u8; link::MAX_FRAME];
-    let n = link::write_handshake(&mut hs, &Hello { protocol: VERSION, role: Role::Cli }, &mut buf).unwrap();
+    let n = link::write_handshake(&mut hs, &Hello { protocol: VERSION, role: Role::Cli }, &mut buf)
+        .unwrap();
     write_frame(&mut stream, &buf[..n]).await.unwrap();
     assert!(read_frame(&mut stream).await.is_err(), "the server hangs up");
 }

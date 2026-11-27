@@ -193,7 +193,10 @@ mod tests {
         assert!(creds("cafe", "").is_open());
         assert_eq!(creds("", "whatever1").validate(), Err(CredentialsError::NoSsid));
         assert_eq!(creds("home", "short").validate(), Err(CredentialsError::PasswordLength));
-        assert_eq!(creds("home", &"x".repeat(64)).validate(), Err(CredentialsError::PasswordLength));
+        assert_eq!(
+            creds("home", &"x".repeat(64)).validate(),
+            Err(CredentialsError::PasswordLength)
+        );
         assert_eq!(creds("home", &"x".repeat(63)).validate(), Ok(()));
     }
 

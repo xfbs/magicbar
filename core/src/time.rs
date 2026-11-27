@@ -55,7 +55,8 @@ impl DateTime {
 
     /// `JAN` … `DEC`.
     pub fn month_name(&self) -> &'static str {
-        ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"][self.month as usize - 1]
+        ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+            [self.month as usize - 1]
     }
 }
 
@@ -75,7 +76,7 @@ fn civil_from_days(days: i64) -> (i32, u8, u8) {
     (year, month, day)
 }
 
-/// Days since 1970-01-01 for a date. Inverse of [`civil_from_days`] (Hinnant's
+/// Days since 1970-01-01 for a date. Inverse of `civil_from_days` (Hinnant's
 /// `days_from_civil`).
 pub fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     let y = i64::from(year) - i64::from(month <= 2);
@@ -107,7 +108,8 @@ impl DateTime {
     /// ignored).
     pub fn to_unix_ms(&self) -> i64 {
         let days = days_from_civil(self.year, self.month, self.day);
-        let secs = i64::from(self.hour) * 3600 + i64::from(self.minute) * 60 + i64::from(self.second);
+        let secs =
+            i64::from(self.hour) * 3600 + i64::from(self.minute) * 60 + i64::from(self.second);
         days * DAY_MS + secs * 1000
     }
 }
@@ -123,10 +125,7 @@ pub struct WallClock {
 impl WallClock {
     /// A clock that doesn't know the time yet, at UTC.
     pub const fn new() -> Self {
-        Self {
-            unix_ms_at_boot: None,
-            zone: TimeZone::utc(),
-        }
+        Self { unix_ms_at_boot: None, zone: TimeZone::utc() }
     }
 
     /// It is `unix_ms` now, `now_ms` after boot.
@@ -193,7 +192,15 @@ impl WallClock {
 mod tests {
     use super::*;
 
-    fn dt(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8, weekday: u8) -> DateTime {
+    fn dt(
+        year: i32,
+        month: u8,
+        day: u8,
+        hour: u8,
+        minute: u8,
+        second: u8,
+        weekday: u8,
+    ) -> DateTime {
         DateTime { year, month, day, hour, minute, second, weekday }
     }
 
@@ -255,11 +262,16 @@ mod tests {
     fn set_local_respects_the_offset() {
         let mut clock = WallClock::new();
         clock.set_utc_offset_min(60);
-        let local = DateTime { year: 2026, month: 11, day: 26, hour: 9, minute: 30, second: 0, weekday: 0 };
+        let local =
+            DateTime { year: 2026, month: 11, day: 26, hour: 9, minute: 30, second: 0, weekday: 0 };
         clock.set_local(1000, &local);
         let back = clock.local(1000).unwrap();
         assert_eq!((back.hour, back.minute, back.day), (9, 30, 26));
-        assert_eq!(clock.unix_ms(1000).unwrap(), local.to_unix_ms() - 3_600_000, "UTC is an hour behind");
+        assert_eq!(
+            clock.unix_ms(1000).unwrap(),
+            local.to_unix_ms() - 3_600_000,
+            "UTC is an hour behind"
+        );
     }
 
     #[test]
@@ -279,7 +291,8 @@ mod tests {
     fn set_local_in_summer() {
         let mut clock = WallClock::new();
         clock.set_zone(TimeZone::parse("CET-1CEST,M3.5.0,M10.5.0/3").unwrap());
-        let july = DateTime { year: 2026, month: 7, day: 1, hour: 12, minute: 0, second: 0, weekday: 2 };
+        let july =
+            DateTime { year: 2026, month: 7, day: 1, hour: 12, minute: 0, second: 0, weekday: 2 };
         clock.set_local(0, &july);
         assert_eq!(clock.unix_ms(0), Some(july.to_unix_ms() - 2 * 3_600_000), "UTC+2 in July");
         let back = clock.local(0).unwrap();

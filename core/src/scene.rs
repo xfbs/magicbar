@@ -67,9 +67,7 @@ pub struct Scene {
 impl Scene {
     /// An empty, dark scene.
     pub const fn new() -> Self {
-        Self {
-            slots: heapless::Vec::new(),
-        }
+        Self { slots: heapless::Vec::new() }
     }
 
     /// The slots, left to right.
@@ -95,7 +93,8 @@ impl Scene {
         let n = self.slots.len();
         for (i, slot) in self.slots.iter().enumerate() {
             let (x, width) = slot_span(i, n);
-            let area = Rectangle::new(Point::new(x as i32, 0), Size::new(width as u32, HEIGHT as u32));
+            let area =
+                Rectangle::new(Point::new(x as i32, 0), Size::new(width as u32, HEIGHT as u32));
             target.fill_solid(&area, slot.color_at(now_ms))?;
         }
         Ok(())

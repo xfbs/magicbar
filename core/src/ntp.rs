@@ -59,7 +59,8 @@ pub struct Reply {
 
 /// Check a reply to the request that carried `nonce`.
 pub fn parse(packet: &[u8], nonce: u64) -> Result<Reply, Error> {
-    let p: &[u8; PACKET_LEN] = packet.get(..PACKET_LEN).and_then(|p| p.try_into().ok()).ok_or(Error::TooShort)?;
+    let p: &[u8; PACKET_LEN] =
+        packet.get(..PACKET_LEN).and_then(|p| p.try_into().ok()).ok_or(Error::TooShort)?;
     let (leap, mode, stratum) = (p[0] >> 6, p[0] & 0b111, p[1]);
     if mode != 4 {
         return Err(Error::NotServer);

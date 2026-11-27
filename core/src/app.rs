@@ -5,13 +5,13 @@
 //! 0. **Ringing** app (an alarm): it gets A–D and SLEEP, and the screen, whatever
 //!    app is current. BRIGHT± / VOL± still work. While it rings the alarm sound
 //!    repeats and the volume is at least a ramp from 30 % to full over a minute
-//! 0½. **Login question** (`LOGIN? laptop`, from the server): hold C accepts, tap D
+//! 1. **Login question** (`LOGIN? laptop`, from the server): hold C accepts, tap D
 //!    declines, other presses are swallowed; nobody answering in 2 minutes declines
-//! 1. **Notification** showing: C dismisses it, every other press is swallowed. A
+//! 2. **Notification** showing: C dismisses it, every other press is swallowed. A
 //!    *passing* one (e.g. Pomodoro's "BREAK") scrolls once and goes by itself, and a
 //!    press clears it and still reaches the app
-//! 2. **Menu** open: everything goes to the [menu](crate::menu)
-//! 3. **App view**: A / B switch apps, holding D opens the menu, and everything else
+//! 3. **Menu** open: everything goes to the [menu]
+//! 4. **App view**: A / B switch apps, holding D opens the menu, and everything else
 //!    on A–D goes to the app: all of C (tap: its action, hold: its "strong" action)
 //!    and D except holding it. While an app [captures input](App::captures_input)
 //!    (e.g. editing a value), it gets all of A–D
@@ -38,11 +38,11 @@ use embedded_graphics::{prelude::*, primitives::Rectangle};
 use crate::input::{Button, Buttons, Event, Press};
 use crate::levels::{self, Level};
 use crate::menu::{self, Menu, Outcome, Sources, SystemAction};
+use crate::net::{ServerStatus, WifiStatus};
 use crate::persist::{self, Key, Snapshot};
 use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::sound::Sound;
 use crate::text::{self, Marquee};
-use crate::net::{ServerStatus, WifiStatus};
 use crate::time::{DateTime, WallClock};
 use crate::{Framebuffer, HEIGHT, Rgb888, WIDTH};
 
@@ -274,7 +274,12 @@ const SYSTEM_SETTINGS: &[(&str, Setting)] = &[
         "UTC",
         Setting {
             label: "UTC",
-            kind: Kind::Number { min: -12 * 60, max: 14 * 60, step: 15, format: menu::format_utc_offset },
+            kind: Kind::Number {
+                min: -12 * 60,
+                max: 14 * 60,
+                step: 15,
+                format: menu::format_utc_offset,
+            },
         },
     ),
     (
@@ -369,7 +374,12 @@ impl<'a, const N: usize> Manager<'a, N> {
             next_alarm_sound_ms: 0,
             last_render_ms: now_ms,
         };
-        manager.apps[0].shown(&Ctx { now_ms, clock: &manager.clock, wifi: &manager.wifi, server: &manager.server });
+        manager.apps[0].shown(&Ctx {
+            now_ms,
+            clock: &manager.clock,
+            wifi: &manager.wifi,
+            server: &manager.server,
+        });
         manager
     }
 
@@ -387,7 +397,8 @@ impl<'a, const N: usize> Manager<'a, N> {
     pub fn ask_login(&mut self, id: u32, name: &str, now_ms: u64) {
         let mut text: heapless::String<64> = heapless::String::new();
         let _ = core::fmt::write(&mut text, format_args!("LOGIN? {name}  hold C: yes  D: no"));
-        self.login_prompt = Some(LoginPrompt { id, marquee: Marquee::new(&text, LOGIN_COLOR), since_ms: now_ms });
+        self.login_prompt =
+            Some(LoginPrompt { id, marquee: Marquee::new(&text, LOGIN_COLOR), since_ms: now_ms });
         self.display_on = true;
         self.sound = Some(Sound::Chime);
     }
@@ -455,7 +466,8 @@ impl<'a, const N: usize> Manager<'a, N> {
         let mut out = Snapshot::new();
         for app in self.apps.iter_mut() {
             // `name` borrows the app, `settings` borrows it mutably: copy the name.
-            let name: heapless::String<16> = heapless::String::try_from(app.name()).unwrap_or_default();
+            let name: heapless::String<16> =
+                heapless::String::try_from(app.name()).unwrap_or_default();
             if let Some(settings) = app.settings() {
                 for (i, setting) in settings.list().iter().enumerate() {
                     let _ = out.push((persist::key(&name, setting.label), settings.get(i)));
@@ -463,10 +475,7 @@ impl<'a, const N: usize> Manager<'a, N> {
             }
         }
         // The time zone is saved separately, as text (see `persist::ZONE_KEY`).
-        for (name, value) in [
-            ("BRIGHT", self.brightness.into()),
-            ("VOLUME", self.volume.into()),
-        ] {
+        for (name, value) in [("BRIGHT", self.brightness.into()), ("VOLUME", self.volume.into())] {
             let _ = out.push((persist::key("SYS", name), Value::Number(value)));
         }
         let _ = out.push((persist::key("SYS", "NTP"), Value::Toggle(self.ntp)));
@@ -488,7 +497,8 @@ impl<'a, const N: usize> Manager<'a, N> {
         }
         if key == persist::key("SYS", "BRIGHT") {
             if let Some(n) = number(value) {
-                self.brightness = n.clamp(levels::MIN_BRIGHTNESS.into(), levels::STEPS.into()) as u8;
+                self.brightness =
+                    n.clamp(levels::MIN_BRIGHTNESS.into(), levels::STEPS.into()) as u8;
             }
             return;
         }
@@ -505,7 +515,8 @@ impl<'a, const N: usize> Manager<'a, N> {
             return;
         }
         for app in self.apps.iter_mut() {
-            let name: heapless::String<16> = heapless::String::try_from(app.name()).unwrap_or_default();
+            let name: heapless::String<16> =
+                heapless::String::try_from(app.name()).unwrap_or_default();
             let Some(settings) = app.settings() else { continue };
             let list = settings.list();
             if let Some(i) = list.iter().position(|s| persist::key(&name, s.label) == key) {
@@ -519,6 +530,9 @@ impl<'a, const N: usize> Manager<'a, N> {
 
     /// Setting number `n`: every app's settings in order, then the system's (time
     /// zone, brightness, volume). `None` past the last one.
+    // By index: returning a borrow from inside an `iter_mut` loop doesn't pass the
+    // borrow checker (yet).
+    #[allow(clippy::needless_range_loop)]
     pub fn entry(&mut self, mut n: usize) -> Option<Entry<'_>> {
         for i in 0..N {
             let count = self.apps[i].settings().map_or(0, |s| s.list().len());
@@ -552,13 +566,16 @@ impl<'a, const N: usize> Manager<'a, N> {
             self.restore(persist::key("SYS", name), value);
             return Ok(());
         }
-        for i in 0..N {
-            if !self.apps[i].name().eq_ignore_ascii_case(app) {
+        for app_ in self.apps.iter_mut() {
+            if !app_.name().eq_ignore_ascii_case(app) {
                 continue;
             }
-            let settings = self.apps[i].settings().ok_or(SetError::Unknown)?;
+            let settings = app_.settings().ok_or(SetError::Unknown)?;
             let list = settings.list();
-            let index = list.iter().position(|s| s.label.eq_ignore_ascii_case(label)).ok_or(SetError::Unknown)?;
+            let index = list
+                .iter()
+                .position(|s| s.label.eq_ignore_ascii_case(label))
+                .ok_or(SetError::Unknown)?;
             if !value.fits(&list[index].kind) {
                 return Err(SetError::Invalid);
             }
@@ -579,7 +596,10 @@ impl<'a, const N: usize> Manager<'a, N> {
     }
 
     fn step_brightness(&mut self, delta: i8, now_ms: u64) {
-        self.brightness = self.brightness.saturating_add_signed(delta).clamp(levels::MIN_BRIGHTNESS, levels::STEPS);
+        self.brightness = self
+            .brightness
+            .saturating_add_signed(delta)
+            .clamp(levels::MIN_BRIGHTNESS, levels::STEPS);
         self.overlay = Some((Level::Brightness, now_ms + levels::OVERLAY_MS));
     }
 
@@ -672,29 +692,50 @@ impl<'a, const N: usize> Manager<'a, N> {
             && matches!(event.button, Button::A | Button::B | Button::C | Button::D | Button::Sleep)
         {
             self.last_input_ms = now_ms;
-            self.apps[r].handle(event, &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server });
+            self.apps[r].handle(
+                event,
+                &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server },
+            );
             if !self.apps[r].is_ringing() {
                 self.swallowed[index] = event.press != Press::Up;
                 self.current = r;
                 self.mode = Mode::App;
                 self.switch = None;
-                self.apps[r].shown(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server });
+                self.apps[r].shown(&Ctx {
+                    now_ms,
+                    clock: &self.clock,
+                    wifi: &self.wifi,
+                    server: &self.server,
+                });
             }
             return;
         }
 
         // Side buttons: the system's, whatever is showing.
         match (event.button, event.press) {
-            (Button::BrightnessUp, Press::Down | Press::Repeat) => return self.step_brightness(1, now_ms),
-            (Button::BrightnessDown, Press::Down | Press::Repeat) => return self.step_brightness(-1, now_ms),
+            (Button::BrightnessUp, Press::Down | Press::Repeat) => {
+                return self.step_brightness(1, now_ms);
+            }
+            (Button::BrightnessDown, Press::Down | Press::Repeat) => {
+                return self.step_brightness(-1, now_ms);
+            }
             (Button::VolumeUp, Press::Down | Press::Repeat) => return self.step_volume(1, now_ms),
-            (Button::VolumeDown, Press::Down | Press::Repeat) => return self.step_volume(-1, now_ms),
+            (Button::VolumeDown, Press::Down | Press::Repeat) => {
+                return self.step_volume(-1, now_ms);
+            }
             (Button::Sleep, Press::Short) => {
                 self.display_on = false;
                 self.overlay = None;
                 return;
             }
-            (Button::Sleep | Button::BrightnessUp | Button::BrightnessDown | Button::VolumeUp | Button::VolumeDown, _) => {
+            (
+                Button::Sleep
+                | Button::BrightnessUp
+                | Button::BrightnessDown
+                | Button::VolumeUp
+                | Button::VolumeDown,
+                _,
+            ) => {
                 return;
             }
             _ => {}
@@ -723,12 +764,14 @@ impl<'a, const N: usize> Manager<'a, N> {
         match self.mode {
             Mode::Menu => {
                 let outcome = {
-                    let mut system =
-                        menu::System { clock: &mut self.clock, now_ms, ntp: &mut self.ntp, action: &mut self.action };
-                    let mut sources = Sources {
-                        app: self.apps[self.current].settings(),
-                        system: &mut system,
+                    let mut system = menu::System {
+                        clock: &mut self.clock,
+                        now_ms,
+                        ntp: &mut self.ntp,
+                        action: &mut self.action,
                     };
+                    let mut sources =
+                        Sources { app: self.apps[self.current].settings(), system: &mut system };
                     self.menu.handle(event, &mut sources)
                 };
                 if outcome == Outcome::Close {
@@ -737,7 +780,10 @@ impl<'a, const N: usize> Manager<'a, N> {
                 }
             }
             Mode::App if self.apps[self.current].captures_input() => {
-                self.apps[self.current].handle(event, &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server });
+                self.apps[self.current].handle(
+                    event,
+                    &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server },
+                );
             }
             Mode::App => match (event.button, event.press) {
                 // A: next app, everything moves left; B: previous, everything moves right.
@@ -749,7 +795,10 @@ impl<'a, const N: usize> Manager<'a, N> {
                     self.mode = Mode::Menu;
                     self.menu = Menu::new();
                 }
-                _ => self.apps[self.current].handle(event, &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server }),
+                _ => self.apps[self.current].handle(
+                    event,
+                    &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server },
+                ),
             },
         }
     }
@@ -759,12 +808,14 @@ impl<'a, const N: usize> Manager<'a, N> {
             return;
         }
         self.current = (self.current + step) % N;
-        self.switch = Some(Switch {
-            started_ms: now_ms,
-            from_right,
-            from: self.last_frame.clone(),
+        self.switch =
+            Some(Switch { started_ms: now_ms, from_right, from: self.last_frame.clone() });
+        self.apps[self.current].shown(&Ctx {
+            now_ms,
+            clock: &self.clock,
+            wifi: &self.wifi,
+            server: &self.server,
         });
-        self.apps[self.current].shown(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server });
     }
 
     /// Draw the screen at `now_ms`. `buttons` is for the hold progress bar.
@@ -796,14 +847,26 @@ impl<'a, const N: usize> Manager<'a, N> {
             self.current = 0;
             self.switch = None;
             self.mode = Mode::App;
-            self.apps[0].shown(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server });
+            self.apps[0].shown(&Ctx {
+                now_ms,
+                clock: &self.clock,
+                wifi: &self.wifi,
+                server: &self.server,
+            });
         }
 
         let ctx = Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server };
         for app in self.apps.iter_mut() {
             if let Some(alert) = app.tick(&ctx) {
                 let plays = if alert.repeat { SOUND_REPEATS } else { 1 };
-                push_notification(&mut self.notifications, alert.text, alert.color, alert.sound, plays, alert.passing);
+                push_notification(
+                    &mut self.notifications,
+                    alert.text,
+                    alert.color,
+                    alert.sound,
+                    plays,
+                    alert.passing,
+                );
                 self.display_on = true;
             }
         }
@@ -817,7 +880,10 @@ impl<'a, const N: usize> Manager<'a, N> {
                     self.sound = Some(Sound::Alarm);
                     self.next_alarm_sound_ms = now_ms + ALARM_SOUND_EVERY_MS;
                 }
-                self.apps[r].render(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server }, fb);
+                self.apps[r].render(
+                    &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server },
+                    fb,
+                );
                 if self.apps[r].holds_c()
                     && let Some(progress) = buttons.hold_progress(Button::C, now_ms)
                 {
@@ -863,11 +929,14 @@ impl<'a, const N: usize> Manager<'a, N> {
 
         match self.mode {
             Mode::Menu => {
-                let mut system = menu::System { clock: &mut self.clock, now_ms, ntp: &mut self.ntp, action: &mut self.action };
-                let mut sources = Sources {
-                    app: self.apps[self.current].settings(),
-                    system: &mut system,
+                let mut system = menu::System {
+                    clock: &mut self.clock,
+                    now_ms,
+                    ntp: &mut self.ntp,
+                    action: &mut self.action,
                 };
+                let mut sources =
+                    Sources { app: self.apps[self.current].settings(), system: &mut system };
                 self.menu.render(now_ms, &mut sources, fb);
             }
             Mode::App => {
@@ -878,18 +947,32 @@ impl<'a, const N: usize> Manager<'a, N> {
                         let dir = if s.from_right { -1 } else { 1 };
                         fb.blit(&s.from, dir * offset);
                         let name_dx = -dir * (WIDTH as i32 - offset);
-                        let Ok(()) = text::draw_centered(self.apps[self.current].name(), Rgb888::WHITE, name_dx, fb);
+                        let Ok(()) = text::draw_centered(
+                            self.apps[self.current].name(),
+                            Rgb888::WHITE,
+                            name_dx,
+                            fb,
+                        );
                     }
                     _ => {
                         self.switch = None;
-                        self.apps[self.current].render(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server }, fb);
+                        self.apps[self.current].render(
+                            &Ctx {
+                                now_ms,
+                                clock: &self.clock,
+                                wifi: &self.wifi,
+                                server: &self.server,
+                            },
+                            fb,
+                        );
                     }
                 }
                 let app = &self.apps[self.current];
                 if !app.captures_input() {
-                    let held = buttons
-                        .hold_progress(Button::D, now_ms)
-                        .or(app.holds_c().then(|| buttons.hold_progress(Button::C, now_ms)).flatten());
+                    let held = buttons.hold_progress(Button::D, now_ms).or(app
+                        .holds_c()
+                        .then(|| buttons.hold_progress(Button::C, now_ms))
+                        .flatten());
                     if let Some(progress) = held {
                         draw_hold_bar(progress, fb);
                     }
@@ -1010,7 +1093,8 @@ mod tests {
 
     #[test]
     fn a_goes_to_the_next_app_b_to_the_previous() {
-        let (mut x, mut y, mut z) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN), Rec::new("Z", Rgb888::BLUE));
+        let (mut x, mut y, mut z) =
+            (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN), Rec::new("Z", Rgb888::BLUE));
         let mut m = Manager::new([&mut x, &mut y, &mut z], 0);
         for press in [Press::Down, Press::Short, Press::Up] {
             m.handle(ev(Button::A, press), 0);
@@ -1168,7 +1252,13 @@ mod tests {
             match self.alert_at {
                 Some(at) if ctx.now_ms >= at => {
                     self.alert_at = None;
-                    Some(Alert { text: "ALERT", color: Rgb888::WHITE, sound: Some(Sound::Chime), repeat: true, passing: false })
+                    Some(Alert {
+                        text: "ALERT",
+                        color: Rgb888::WHITE,
+                        sound: Some(Sound::Chime),
+                        repeat: true,
+                        passing: false,
+                    })
                 }
                 _ => None,
             }
@@ -1271,7 +1361,8 @@ mod tests {
         use crate::time::DateTime;
         alarm.set(0, crate::settings::Value::Toggle(true));
         let mut m = Manager::new([x, alarm], 0);
-        let monday_7 = DateTime { year: 2026, month: 11, day: 23, hour: 7, minute: 0, second: 0, weekday: 0 };
+        let monday_7 =
+            DateTime { year: 2026, month: 11, day: 23, hour: 7, minute: 0, second: 0, weekday: 0 };
         m.clock_mut().set_local(0, &monday_7);
         m
     }
@@ -1287,7 +1378,10 @@ mod tests {
 
         let fb = screen(&mut m, 100);
         assert!(m.display_on(), "woken");
-        assert!(fb.pixels().iter().flatten().any(|&p| p == Rgb888::new(255, 255, 255)), "alarm time shown");
+        assert!(
+            fb.pixels().iter().flatten().any(|&p| p == Rgb888::new(255, 255, 255)),
+            "alarm time shown"
+        );
         assert_eq!(m.take_sound(), Some(Sound::Alarm));
         assert_eq!(m.current_name(), "X", "current app unchanged underneath");
 
@@ -1350,15 +1444,32 @@ mod tests {
         }
         assert_eq!(
             names,
-            ["ALARM ON", "ALARM TIME", "ALARM DAYS", "ALARM SNOOZE", "SYSTEM UTC", "SYSTEM BRIGHT", "SYSTEM VOLUME", "SYSTEM NTP"]
+            [
+                "ALARM ON",
+                "ALARM TIME",
+                "ALARM DAYS",
+                "ALARM SNOOZE",
+                "SYSTEM UTC",
+                "SYSTEM BRIGHT",
+                "SYSTEM VOLUME",
+                "SYSTEM NTP"
+            ]
         );
 
         assert_eq!(m.set_entry("alarm", "time", Value::Time { hour: 6, minute: 45 }), Ok(()));
         assert_eq!(m.entry(1).unwrap().value, Value::Time { hour: 6, minute: 45 });
         assert_eq!(m.set_entry("alarm", "time", Value::Toggle(true)), Err(SetError::Invalid));
-        assert_eq!(m.set_entry("alarm", "snooze", Value::Number(99)), Err(SetError::Invalid), "out of range");
+        assert_eq!(
+            m.set_entry("alarm", "snooze", Value::Number(99)),
+            Err(SetError::Invalid),
+            "out of range"
+        );
         assert_eq!(m.set_entry("alarm", "nope", Value::Toggle(true)), Err(SetError::Unknown));
-        assert_eq!(m.set_entry("x", "anything", Value::Toggle(true)), Err(SetError::Unknown), "app without settings");
+        assert_eq!(
+            m.set_entry("x", "anything", Value::Toggle(true)),
+            Err(SetError::Unknown),
+            "app without settings"
+        );
         assert_eq!(m.set_entry("system", "volume", Value::Number(3)), Ok(()));
         assert_eq!(m.volume(), 3.0 / f32::from(levels::STEPS));
         assert_eq!(m.set_entry("system", "utc", Value::Number(330)), Ok(()));
@@ -1366,7 +1477,10 @@ mod tests {
         assert!(m.ntp_enabled());
         assert_eq!(m.set_entry("system", "ntp", Value::Toggle(false)), Ok(()));
         assert!(!m.ntp_enabled());
-        assert!(m.snapshot().contains(&(persist::key("SYS", "NTP"), Value::Toggle(false))), "saved");
+        assert!(
+            m.snapshot().contains(&(persist::key("SYS", "NTP"), Value::Toggle(false))),
+            "saved"
+        );
     }
 
     #[test]

@@ -43,9 +43,11 @@ const OVERVIEW_WIFI_X: i32 = 17;
 const OVERVIEW_SERVER_X: i32 = 29;
 
 /// The server icon: two stacked units, 7 × 7.
-const SERVER_ICON: [&str; 7] = ["#######", "#.....#", "#######", ".......", "#######", "#.....#", "#######"];
+const SERVER_ICON: [&str; 7] =
+    ["#######", "#.....#", "#######", ".......", "#######", "#.....#", "#######"];
 /// The lock icon, 7 × 8.
-const LOCK_ICON: [&str; 8] = ["..###..", ".#...#.", ".#...#.", "#######", "###.###", "###.###", "#######", "......."];
+const LOCK_ICON: [&str; 8] =
+    ["..###..", ".#...#.", ".#...#.", "#######", "###.###", "###.###", "#######", "......."];
 
 /// The screens, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +120,7 @@ fn server_color(server: &ServerStatus, now_ms: u64) -> Rgb888 {
     }
     match server.state {
         ServerState::Connected => GREEN,
-        ServerState::Connecting if (now_ms / 500) % 2 == 0 => AMBER,
+        ServerState::Connecting if (now_ms / 500).is_multiple_of(2) => AMBER,
         ServerState::Connecting | ServerState::Off => DIM,
         ServerState::Retrying { .. } => RED,
     }
@@ -212,7 +214,10 @@ fn code_details(server: &ServerStatus) -> (heapless::String<128>, Rgb888) {
 fn draw_bars(x: i32, lit: u8, color: Rgb888, fb: &mut Framebuffer) {
     for i in 0..4u8 {
         let height = 2 * u32::from(i + 1);
-        let bar = Rectangle::new(Point::new(x + 2 * i32::from(i), 10 - height as i32), Size::new(1, height));
+        let bar = Rectangle::new(
+            Point::new(x + 2 * i32::from(i), 10 - height as i32),
+            Size::new(1, height),
+        );
         let Ok(()) = fb.fill_solid(&bar, if i < lit { color } else { DIM });
     }
 }
@@ -234,11 +239,15 @@ fn draw_icon(rows: &[&str], x: i32, y: i32, color: Rgb888, fb: &mut Framebuffer)
 /// `line` in the text area: as is if it fits, else scrolling round and round
 /// (from its start at `elapsed_ms` 0).
 fn draw_details(line: &str, color: Rgb888, elapsed_ms: u64, fb: &mut Framebuffer) {
-    let area = Rectangle::new(Point::new(TEXT_X, 0), Size::new((WIDTH as i32 - TEXT_X) as u32, HEIGHT as u32));
+    let area = Rectangle::new(
+        Point::new(TEXT_X, 0),
+        Size::new((WIDTH as i32 - TEXT_X) as u32, HEIGHT as u32),
+    );
     let mut clipped = fb.clipped(&area);
     let width = text::width_in(&SMALL_FONT, line);
     if width <= area.size.width as i32 {
-        let Ok(()) = text::draw_in(&SMALL_FONT, line, color, Point::new(TEXT_X, TEXT_Y), &mut clipped);
+        let Ok(()) =
+            text::draw_in(&SMALL_FONT, line, color, Point::new(TEXT_X, TEXT_Y), &mut clipped);
         return;
     }
     let lap = width + SCROLL_GAP;
@@ -322,7 +331,12 @@ mod tests {
     use crate::time::WallClock;
 
     fn status(state: WifiState, rssi: Option<i16>) -> WifiStatus {
-        WifiStatus { state, ssid: Ssid::try_from("home").unwrap(), ip: Some([192, 168, 2, 204]), rssi }
+        WifiStatus {
+            state,
+            ssid: Ssid::try_from("home").unwrap(),
+            ip: Some([192, 168, 2, 204]),
+            rssi,
+        }
     }
 
     fn server(state: ServerState, code: &str) -> ServerStatus {
@@ -384,13 +398,25 @@ mod tests {
         assert_eq!(fb.pixel(OVERVIEW_SERVER_X as usize, 2), GREEN);
         println!("{}", fb.to_ascii());
 
-        let failed = server(ServerState::Retrying { reason: Reason::try_from("no route").unwrap() }, "");
-        assert_eq!(draw_with(Page::Overview, &wifi, &failed, 0).pixel(OVERVIEW_SERVER_X as usize, 2), RED);
+        let failed =
+            server(ServerState::Retrying { reason: Reason::try_from("no route").unwrap() }, "");
+        assert_eq!(
+            draw_with(Page::Overview, &wifi, &failed, 0).pixel(OVERVIEW_SERVER_X as usize, 2),
+            RED
+        );
         let none = ServerStatus::new();
-        assert_eq!(draw_with(Page::Overview, &wifi, &none, 0).pixel(OVERVIEW_SERVER_X as usize, 2), DIM);
+        assert_eq!(
+            draw_with(Page::Overview, &wifi, &none, 0).pixel(OVERVIEW_SERVER_X as usize, 2),
+            DIM
+        );
         let connecting = server(ServerState::Connecting, "");
-        let blink: Vec<Rgb888> =
-            [0, 500].iter().map(|&t| draw_with(Page::Overview, &wifi, &connecting, t).pixel(OVERVIEW_SERVER_X as usize, 2)).collect();
+        let blink: Vec<Rgb888> = [0, 500]
+            .iter()
+            .map(|&t| {
+                draw_with(Page::Overview, &wifi, &connecting, t)
+                    .pixel(OVERVIEW_SERVER_X as usize, 2)
+            })
+            .collect();
         assert_eq!(blink, [AMBER, DIM], "blinks while connecting");
     }
 
@@ -404,13 +430,17 @@ mod tests {
     #[test]
     fn joining_animates() {
         let joining = status(WifiState::Connecting { attempt: 1 }, None);
-        let counts: Vec<usize> = (0..5).map(|i| lit_bars(&draw(&joining, i * 300), AMBER)).collect();
+        let counts: Vec<usize> =
+            (0..5).map(|i| lit_bars(&draw(&joining, i * 300), AMBER)).collect();
         assert_eq!(counts, [0, 1, 2, 3, 4]);
     }
 
     #[test]
     fn failure_is_red_with_the_reason() {
-        let failed = status(WifiState::Retrying { reason: Reason::try_from("wrong password?").unwrap() }, None);
+        let failed = status(
+            WifiState::Retrying { reason: Reason::try_from("wrong password?").unwrap() },
+            None,
+        );
         assert_eq!(wifi_details(&failed).0.as_str(), "home: wrong password?");
         assert_eq!(lit_bars(&draw(&failed, 0), RED), 4);
     }
@@ -444,7 +474,10 @@ mod tests {
 
     #[test]
     fn code_screen_shows_the_code() {
-        assert_eq!(code_details(&server(ServerState::Connected, "7Q2K-M9XD-4H6P")).0.as_str(), "7Q2K-M9XD-4H6P");
+        assert_eq!(
+            code_details(&server(ServerState::Connected, "7Q2K-M9XD-4H6P")).0.as_str(),
+            "7Q2K-M9XD-4H6P"
+        );
         assert_eq!(code_details(&server(ServerState::Connected, "")).0.as_str(), "no code yet");
         assert_eq!(code_details(&ServerStatus::new()).0.as_str(), "no server");
         let wifi = status(WifiState::Connected, Some(-50));
@@ -471,7 +504,11 @@ mod tests {
         let middle = render(&mut app, 1000 + SLIDE_MS / 3);
         assert_ne!(middle, start);
         let settled = render(&mut app, 1000 + SLIDE_MS);
-        assert_eq!(settled, draw_with(Page::Wifi, &wifi, &srv, SLIDE_MS).clone(), "then the new one");
+        assert_eq!(
+            settled,
+            draw_with(Page::Wifi, &wifi, &srv, SLIDE_MS).clone(),
+            "then the new one"
+        );
     }
 
     #[test]
@@ -483,7 +520,11 @@ mod tests {
                 let fb = draw_with(page, &connected, &srv, now);
                 for y in 0..HEIGHT {
                     for x in 8..TEXT_X as usize {
-                        assert_eq!(fb.pixel(x, y), Rgb888::new(0, 0, 0), "{page:?}: gap at {x},{y} at {now} ms");
+                        assert_eq!(
+                            fb.pixel(x, y),
+                            Rgb888::new(0, 0, 0),
+                            "{page:?}: gap at {x},{y} at {now} ms"
+                        );
                     }
                 }
             }

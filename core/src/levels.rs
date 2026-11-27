@@ -88,7 +88,9 @@ pub fn draw_overlay(level: Level, value: u8, fb: &mut Framebuffer) {
 
     let full = u32::from(STEPS) * STEP_WIDTH;
     let lit = u32::from(value.min(STEPS)) * STEP_WIDTH;
-    let bar = |x: u32, width: u32| Rectangle::new(Point::new(BAR_X + x as i32, BAR_Y), Size::new(width, BAR_HEIGHT));
+    let bar = |x: u32, width: u32| {
+        Rectangle::new(Point::new(BAR_X + x as i32, BAR_Y), Size::new(width, BAR_HEIGHT))
+    };
     let Ok(()) = fb.fill_solid(&bar(0, full), BAR_OFF);
     let Ok(()) = fb.fill_solid(&bar(0, lit), color);
 }
@@ -107,11 +109,17 @@ mod tests {
         let mut fb = Framebuffer::new();
         draw_overlay(Level::Volume, STEPS / 2, &mut fb);
         println!("{}", fb.to_ascii());
-        assert_eq!(lit_in_bar(&fb, Level::Volume.color()), (STEPS / 2) as usize * STEP_WIDTH as usize);
+        assert_eq!(
+            lit_in_bar(&fb, Level::Volume.color()),
+            (STEPS / 2) as usize * STEP_WIDTH as usize
+        );
 
         draw_overlay(Level::Brightness, STEPS, &mut fb);
         println!("{}", fb.to_ascii());
-        assert_eq!(lit_in_bar(&fb, Level::Brightness.color()), STEPS as usize * STEP_WIDTH as usize);
+        assert_eq!(
+            lit_in_bar(&fb, Level::Brightness.color()),
+            STEPS as usize * STEP_WIDTH as usize
+        );
     }
 
     #[test]
@@ -126,7 +134,9 @@ mod tests {
         let (mut zero, mut one) = (Framebuffer::new(), Framebuffer::new());
         draw_overlay(Level::Volume, 0, &mut zero);
         draw_overlay(Level::Volume, 1, &mut one);
-        let icon = |fb: &Framebuffer| (0..7).map(|y| fb.pixels()[ICON_Y as usize + y][..12].to_vec()).collect::<Vec<_>>();
+        let icon = |fb: &Framebuffer| {
+            (0..7).map(|y| fb.pixels()[ICON_Y as usize + y][..12].to_vec()).collect::<Vec<_>>()
+        };
         assert_ne!(icon(&zero), icon(&one));
     }
 }

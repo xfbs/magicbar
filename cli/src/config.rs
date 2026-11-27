@@ -42,7 +42,8 @@ pub fn cli_key(dir: &Path) -> Result<([u8; 32], [u8; 32])> {
         }
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
-    let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(secret)).to_bytes();
+    let public =
+        x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(secret)).to_bytes();
     Ok((secret, public))
 }
 
@@ -87,7 +88,9 @@ impl Devices {
     pub fn load(dir: &Path) -> Result<Self> {
         let path = dir.join("devices.toml");
         match fs::read_to_string(&path) {
-            Ok(text) => toml::from_str(&text).with_context(|| format!("reading {}", path.display())),
+            Ok(text) => {
+                toml::from_str(&text).with_context(|| format!("reading {}", path.display()))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
@@ -97,7 +100,8 @@ impl Devices {
     pub fn save(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let path = dir.join("devices.toml");
-        fs::write(&path, toml::to_string_pretty(self)?).with_context(|| format!("writing {}", path.display()))
+        fs::write(&path, toml::to_string_pretty(self)?)
+            .with_context(|| format!("writing {}", path.display()))
     }
 
     /// Add or replace a device. Names must be usable on the command line.
@@ -136,7 +140,8 @@ pub fn unhex(text: &str) -> Result<[u8; 32]> {
     }
     let mut key = [0u8; 32];
     for (i, byte) in key.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(|_| anyhow::anyhow!("expected hex digits"))?;
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16)
+            .map_err(|_| anyhow::anyhow!("expected hex digits"))?;
     }
     Ok(key)
 }
@@ -163,7 +168,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(Devices::load(dir.path()).unwrap(), Devices::default(), "none yet");
         let mut devices = Devices::default();
-        let known = Known { key: hex(&[0xab; 32]), server: "magicbar.example:7700".into(), server_key: hex(&[0xcd; 32]) };
+        let known = Known {
+            key: hex(&[0xab; 32]),
+            server: "magicbar.example:7700".into(),
+            server_key: hex(&[0xcd; 32]),
+        };
         devices.insert("desk", known.clone()).unwrap();
         devices.save(dir.path()).unwrap();
         let back = Devices::load(dir.path()).unwrap();

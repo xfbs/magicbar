@@ -111,7 +111,12 @@ impl Buttons {
     ///
     /// `is_held` gives the raw state of a button; `emit` receives the events in order.
     /// Call often (every frame): timing is only as precise as the polling.
-    pub fn poll(&mut self, now_ms: u64, is_held: impl Fn(Button) -> bool, mut emit: impl FnMut(Event)) {
+    pub fn poll(
+        &mut self,
+        now_ms: u64,
+        is_held: impl Fn(Button) -> bool,
+        mut emit: impl FnMut(Event),
+    ) {
         for button in Button::ALL {
             let s = &mut self.states[button as usize];
             let mut send = |press| emit(Event { button, press });
@@ -177,10 +182,14 @@ mod tests {
         let mut buttons = Buttons::new();
         let mut events = Vec::new();
         for now in (0..=until_ms).step_by(10) {
-            buttons.poll(now, |b| b == Button::C && held(now), |e| {
-                assert_eq!(e.button, Button::C);
-                events.push((now, e.press));
-            });
+            buttons.poll(
+                now,
+                |b| b == Button::C && held(now),
+                |e| {
+                    assert_eq!(e.button, Button::C);
+                    events.push((now, e.press));
+                },
+            );
         }
         events
     }
@@ -200,7 +209,8 @@ mod tests {
     fn long_press_has_no_short() {
         // Held well past the long-press time; repeats depend on timing, so skip them.
         let events = run(LONG_MS + 1000, |t| (100..LONG_MS + 400).contains(&t));
-        let without_repeats: Vec<Press> = presses(&events).into_iter().filter(|&p| p != Press::Repeat).collect();
+        let without_repeats: Vec<Press> =
+            presses(&events).into_iter().filter(|&p| p != Press::Repeat).collect();
         assert_eq!(without_repeats, [Press::Down, Press::Long, Press::Up]);
         assert_eq!(events[1].0, 120 + LONG_MS);
     }
@@ -208,7 +218,8 @@ mod tests {
     #[test]
     fn repeats_while_held() {
         let events = run(2000, |t| t >= 100);
-        let repeats: Vec<u64> = events.iter().filter(|e| e.1 == Press::Repeat).map(|e| e.0).collect();
+        let repeats: Vec<u64> =
+            events.iter().filter(|e| e.1 == Press::Repeat).map(|e| e.0).collect();
         let first = 120 + LONG_MS + REPEAT_MS;
         assert_eq!(repeats[0], first);
         assert!(repeats.windows(2).all(|w| w[1] - w[0] == REPEAT_MS));
@@ -258,7 +269,9 @@ mod tests {
             };
             b.poll(now, held, |e| events.push(e));
         }
-        let of = |btn| events.iter().filter(|e: &&Event| e.button == btn).map(|e| e.press).collect::<Vec<_>>();
+        let of = |btn| {
+            events.iter().filter(|e: &&Event| e.button == btn).map(|e| e.press).collect::<Vec<_>>()
+        };
         assert_eq!(of(Button::A), [Press::Down, Press::Short, Press::Up]);
         assert_eq!(of(Button::D), [Press::Down, Press::Short, Press::Up]);
         assert!(of(Button::B).is_empty());

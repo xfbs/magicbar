@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use magicbar_protocol::link::LoginResult;
-use magicbar_protocol::{Address, Error, LinkState, Name, Request, Response, ServerInfo, fingerprint};
+use magicbar_protocol::{
+    Address, Error, LinkState, Name, Request, Response, ServerInfo, fingerprint,
+};
 
 use crate::remote::Remote;
 
@@ -44,8 +46,11 @@ pub fn set(target: &Target, address: &str, key: Option<&str>) -> Result<()> {
     let (address, key) = if address == "none" {
         (Address::new(), [0u8; 32])
     } else {
-        let Some(key) = key else { bail!("the server's key is needed too: it's printed when magicbar-server starts") };
-        let address = Address::try_from(address).map_err(|_| anyhow::anyhow!("address too long (at most 64 characters)"))?;
+        let Some(key) = key else {
+            bail!("the server's key is needed too: it's printed when magicbar-server starts")
+        };
+        let address = Address::try_from(address)
+            .map_err(|_| anyhow::anyhow!("address too long (at most 64 characters)"))?;
         (address, config::unhex(key)?)
     };
     let mut device = target.open()?;
@@ -66,7 +71,10 @@ pub fn set(target: &Target, address: &str, key: Option<&str>) -> Result<()> {
             println!("{line}");
             last = line;
         }
-        if info.address.is_empty() || info.state == LinkState::Connected || start.elapsed() > Duration::from_secs(15) {
+        if info.address.is_empty()
+            || info.state == LinkState::Connected
+            || start.elapsed() > Duration::from_secs(15)
+        {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -95,14 +103,20 @@ pub fn login(target: &Target, name: &str, label: Option<&str>) -> Result<()> {
     let label = label_or_hostname(label);
     match device.request(&Request::AddLogin { cli_key, name: label.clone() })? {
         Response::Done => {}
-        Response::Error(Error::NotConnected) => bail!("the board lost its server connection; try again"),
+        Response::Error(Error::NotConnected) => {
+            bail!("the board lost its server connection; try again")
+        }
         other => bail!("unexpected answer: {other:?}"),
     }
 
     let mut devices = config::Devices::load(&dir)?;
     devices.insert(
         name,
-        Known { key: config::hex(&info.device_key), server: server.address.to_string(), server_key: config::hex(&server.key) },
+        Known {
+            key: config::hex(&info.device_key),
+            server: server.address.to_string(),
+            server_key: config::hex(&server.key),
+        },
     )?;
     devices.save(&dir)?;
     drop(device);
@@ -113,10 +127,15 @@ pub fn login(target: &Target, name: &str, label: Option<&str>) -> Result<()> {
     loop {
         match named.open() {
             Ok(_) => {
-                println!("logged in: `magicbar {name} …` now goes through {} (as {label})", server.address);
+                println!(
+                    "logged in: `magicbar {name} …` now goes through {} (as {label})",
+                    server.address
+                );
                 return Ok(());
             }
-            Err(e) if start.elapsed() > Duration::from_secs(5) => bail!("saved as {name}, but reaching it through the server failed: {e:#}"),
+            Err(e) if start.elapsed() > Duration::from_secs(5) => {
+                bail!("saved as {name}, but reaching it through the server failed: {e:#}")
+            }
             Err(_) => std::thread::sleep(Duration::from_millis(300)),
         }
     }
@@ -125,16 +144,26 @@ pub fn login(target: &Target, name: &str, label: Option<&str>) -> Result<()> {
 /// What the device calls this CLI: `label`, or this computer's name (at most 16
 /// characters).
 fn label_or_hostname(label: Option<&str>) -> Name {
-    let label = label.map(str::to_string).unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
+    let label = label
+        .map(str::to_string)
+        .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
     Name::try_from(label.chars().take(16).collect::<String>().as_str()).unwrap_or_default()
 }
 
 /// `magicbar login NAME CODE`: log in with the code shown in the device's Network
 /// app; someone at the device accepts (hold C).
-pub fn login_with_code(name: &str, code: &str, server: Option<&str>, server_key: Option<&str>, label: Option<&str>) -> Result<()> {
+pub fn login_with_code(
+    name: &str,
+    code: &str,
+    server: Option<&str>,
+    server_key: Option<&str>,
+    label: Option<&str>,
+) -> Result<()> {
     config::check_name(name)?;
     if magicbar_protocol::link::normalize_code(code).is_none() {
-        bail!("{code:?} isn't a login code: it looks like 7Q2K-M9XD-4H6P (Network app, after the server status)");
+        bail!(
+            "{code:?} isn't a login code: it looks like 7Q2K-M9XD-4H6P (Network app, after the server status)"
+        );
     }
     let dir = config::dir();
     let devices = config::Devices::load(&dir)?;
@@ -143,14 +172,21 @@ pub fn login_with_code(name: &str, code: &str, server: Option<&str>, server_key:
         (Some(_), None) | (None, Some(_)) => bail!("give both --server and --server-key"),
         (None, None) => {
             // The server we already use, if there's just one.
-            let mut known: Vec<(&str, &str)> =
-                devices.devices.values().map(|d| (d.server.as_str(), d.server_key.as_str())).collect();
+            let mut known: Vec<(&str, &str)> = devices
+                .devices
+                .values()
+                .map(|d| (d.server.as_str(), d.server_key.as_str()))
+                .collect();
             known.sort();
             known.dedup();
             match known.as_slice() {
                 [(s, k)] => (s.to_string(), config::unhex(k)?),
-                [] => bail!("which server? --server HOST:PORT --server-key KEY (printed when magicbar-server starts)"),
-                _ => bail!("several servers known: say which with --server HOST:PORT --server-key KEY"),
+                [] => bail!(
+                    "which server? --server HOST:PORT --server-key KEY (printed when magicbar-server starts)"
+                ),
+                _ => bail!(
+                    "several servers known: say which with --server HOST:PORT --server-key KEY"
+                ),
             }
         }
     };
@@ -169,7 +205,14 @@ pub fn login_with_code(name: &str, code: &str, server: Option<&str>, server_key:
     };
 
     let mut devices = devices;
-    devices.insert(name, Known { key: config::hex(&device), server: server.clone(), server_key: config::hex(&server_key) })?;
+    devices.insert(
+        name,
+        Known {
+            key: config::hex(&device),
+            server: server.clone(),
+            server_key: config::hex(&server_key),
+        },
+    )?;
     devices.save(&dir)?;
     println!("logged in: `magicbar {name} …` now goes through {server} (as {label})");
     Ok(())
@@ -185,9 +228,18 @@ pub fn logins(target: &Target) -> Result<()> {
     }
     let now = chrono::Utc::now().timestamp();
     for login in list {
-        let ago = |t: u64| crate::parse::duration(Duration::from_secs(now.saturating_sub(t as i64).max(0) as u64));
-        let used = login.last_used.map(|t| format!("used {} ago", ago(t))).unwrap_or_else(|| "never used".into());
-        let from = if login.last_ip.is_empty() { String::new() } else { format!(" from {}", login.last_ip) };
+        let ago = |t: u64| {
+            crate::parse::duration(Duration::from_secs(now.saturating_sub(t as i64).max(0) as u64))
+        };
+        let used = login
+            .last_used
+            .map(|t| format!("used {} ago", ago(t)))
+            .unwrap_or_else(|| "never used".into());
+        let from = if login.last_ip.is_empty() {
+            String::new()
+        } else {
+            format!(" from {}", login.last_ip)
+        };
         let you = if login.cli_key == me { "  (this CLI)" } else { "" };
         println!(
             "{:<16} key {}  added {} ago, {used}{from}{you}",

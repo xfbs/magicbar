@@ -63,19 +63,25 @@ pub fn set(target: &Target, ssid: &str, password: Option<String>) -> Result<()> 
     let mut device = target.open()?;
     let password = match password {
         Some(p) => p,
-        None => rpassword::prompt_password(format!("password for {ssid} (empty for an open network): "))?,
+        None => rpassword::prompt_password(format!(
+            "password for {ssid} (empty for an open network): "
+        ))?,
     };
     connect(&mut device, ssid, &password)
 }
 
 fn connect(device: &mut Device, ssid: &str, password: &str) -> Result<()> {
     let request = Request::WifiSet {
-        ssid: Ssid::try_from(ssid).map_err(|_| anyhow::anyhow!("network names are at most 32 bytes"))?,
-        password: Password::try_from(password).map_err(|_| anyhow::anyhow!("passwords are at most 63 characters"))?,
+        ssid: Ssid::try_from(ssid)
+            .map_err(|_| anyhow::anyhow!("network names are at most 32 bytes"))?,
+        password: Password::try_from(password)
+            .map_err(|_| anyhow::anyhow!("passwords are at most 63 characters"))?,
     };
     match device.request(&request)? {
         Response::Done => {}
-        Response::Error(Error::InvalidCredentials) => bail!("passwords are 8 to 63 characters (or empty for an open network)"),
+        Response::Error(Error::InvalidCredentials) => {
+            bail!("passwords are 8 to 63 characters (or empty for an open network)")
+        }
         other => bail!("unexpected answer: {other:?}"),
     }
     println!("saved; joining {ssid}…");
@@ -94,10 +100,15 @@ fn connect(device: &mut Device, ssid: &str, password: &str) -> Result<()> {
         match info.state {
             WifiState::Connected if info.ip.is_some() => return Ok(()),
             WifiState::Retrying(why) if why.contains("password") => {
-                bail!("the password seems wrong; the device keeps retrying. Run `magicbar <device> wifi set {ssid}` again to fix it")
+                bail!(
+                    "the password seems wrong; the device keeps retrying. Run `magicbar <device> wifi set {ssid}` again to fix it"
+                )
             }
             _ if start.elapsed() > CONNECT_TIMEOUT => {
-                bail!("not connected after {} s; the device keeps trying (`magicbar <device> wifi` shows how it's doing)", CONNECT_TIMEOUT.as_secs())
+                bail!(
+                    "not connected after {} s; the device keeps trying (`magicbar <device> wifi` shows how it's doing)",
+                    CONNECT_TIMEOUT.as_secs()
+                )
             }
             _ => {}
         }
@@ -161,7 +172,13 @@ fn print_networks(networks: &[Network]) {
     }
     for (i, n) in networks.iter().enumerate() {
         let lock = if n.secured { "" } else { "  (open)" };
-        println!("{:>3}  {:<32} {:>4} dBm  ch {:<2}{lock}", i + 1, n.ssid.as_str(), n.rssi, n.channel);
+        println!(
+            "{:>3}  {:<32} {:>4} dBm  ch {:<2}{lock}",
+            i + 1,
+            n.ssid.as_str(),
+            n.rssi,
+            n.channel
+        );
     }
 }
 
@@ -182,7 +199,9 @@ pub fn setup(target: &Target) -> Result<()> {
     print_networks(&networks);
     let answer = ask("   network (number or name): ")?;
     let (ssid, secured) = match answer.parse::<usize>() {
-        Ok(i) if (1..=networks.len()).contains(&i) => (networks[i - 1].ssid.to_string(), networks[i - 1].secured),
+        Ok(i) if (1..=networks.len()).contains(&i) => {
+            (networks[i - 1].ssid.to_string(), networks[i - 1].secured)
+        }
         _ if answer.is_empty() => bail!("no network chosen"),
         _ => (answer.clone(), true),
     };
@@ -198,10 +217,13 @@ pub fn setup(target: &Target) -> Result<()> {
 }
 
 fn set_time(device: &mut Device) -> Result<()> {
-    let zone = crate::zone::local().unwrap_or_else(|| crate::zone::fixed(chrono::Local::now().offset().local_minus_utc() / 60));
+    let zone = crate::zone::local().unwrap_or_else(|| {
+        crate::zone::fixed(chrono::Local::now().offset().local_minus_utc() / 60)
+    });
     let request = Request::SetTime {
         unix_ms: chrono::Utc::now().timestamp_millis(),
-        zone: magicbar_protocol::Zone::try_from(zone.as_str()).map_err(|_| anyhow::anyhow!("time zone too long"))?,
+        zone: magicbar_protocol::Zone::try_from(zone.as_str())
+            .map_err(|_| anyhow::anyhow!("time zone too long"))?,
     };
     match device.request(&request)? {
         Response::Done => println!("   clock set ({zone})"),
@@ -233,10 +255,16 @@ mod tests {
 
     #[test]
     fn descriptions() {
-        assert_eq!(describe(&info(WifiState::Connected, Some(-54))), "connected to home: 192.168.1.23, -54 dBm (excellent)");
+        assert_eq!(
+            describe(&info(WifiState::Connected, Some(-54))),
+            "connected to home: 192.168.1.23, -54 dBm (excellent)"
+        );
         assert_eq!(describe(&info(WifiState::Connecting(3), None)), "joining home (attempt 3)");
         let why = heapless::String::try_from("wrong password?").unwrap();
-        assert_eq!(describe(&info(WifiState::Retrying(why), None)), "couldn't join home: wrong password? (retrying)");
+        assert_eq!(
+            describe(&info(WifiState::Retrying(why), None)),
+            "couldn't join home: wrong password? (retrying)"
+        );
     }
 
     #[test]

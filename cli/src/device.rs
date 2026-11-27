@@ -36,7 +36,11 @@ impl Target {
             return Ok(Target::Usb(None));
         }
         if let Some(n) = name.strip_prefix("usb:") {
-            let n: usize = n.parse().ok().filter(|&n| n >= 1).with_context(|| format!("{name:?}: expected usb:1, usb:2, …"))?;
+            let n: usize = n
+                .parse()
+                .ok()
+                .filter(|&n| n >= 1)
+                .with_context(|| format!("{name:?}: expected usb:1, usb:2, …"))?;
             return Ok(Target::Usb(Some(n)));
         }
         config::check_name(name)?;
@@ -59,7 +63,9 @@ impl Target {
     /// such as who's logged in).
     pub fn open_remote(&self) -> Result<Remote> {
         let Target::Named(name) = self else {
-            bail!("that's kept on the server: use the device's name (see `magicbar devices`), not usb")
+            bail!(
+                "that's kept on the server: use the device's name (see `magicbar devices`), not usb"
+            )
         };
         let dir = config::dir();
         let devices = config::Devices::load(&dir)?;
@@ -72,7 +78,13 @@ impl Target {
             );
         };
         let (secret, _) = config::cli_key(&dir)?;
-        Remote::connect(&known.server, &config::unhex(&known.server_key)?, &secret, config::unhex(&known.key)?, name)
+        Remote::connect(
+            &known.server,
+            &config::unhex(&known.server_key)?,
+            &secret,
+            config::unhex(&known.key)?,
+            name,
+        )
     }
 }
 
@@ -100,7 +112,11 @@ pub fn usb_boards() -> Result<Vec<UsbBoard>> {
                 .interfaces()
                 .find(|i| {
                     (i.class(), i.subclass(), i.protocol())
-                        == (protocol::INTERFACE_CLASS, protocol::INTERFACE_SUBCLASS, protocol::INTERFACE_PROTOCOL)
+                        == (
+                            protocol::INTERFACE_CLASS,
+                            protocol::INTERFACE_SUBCLASS,
+                            protocol::INTERFACE_PROTOCOL,
+                        )
                 })?
                 .interface_number();
             Some(UsbBoard { info, interface })
@@ -170,7 +186,9 @@ impl Usb {
     fn open(n: Option<usize>) -> Result<Self> {
         let mut boards = usb_boards()?;
         let board = match (n, boards.len()) {
-            (_, 0) => bail!("no magicbar found on USB: is it plugged in and running the magicbar firmware?"),
+            (_, 0) => bail!(
+                "no magicbar found on USB: is it plugged in and running the magicbar firmware?"
+            ),
             (None, 1) => boards.remove(0),
             (None, count) => {
                 let list: Vec<String> = boards
@@ -197,14 +215,19 @@ impl Usb {
         let bulk = |dir_in: bool| {
             descriptor
                 .endpoints()
-                .find(|e| e.transfer_type() == TransferType::Bulk && (e.address() & 0x80 != 0) == dir_in)
+                .find(|e| {
+                    e.transfer_type() == TransferType::Bulk && (e.address() & 0x80 != 0) == dir_in
+                })
                 .map(|e| e.address())
         };
-        let (out_addr, in_addr) = (bulk(false).context("no OUT endpoint")?, bulk(true).context("no IN endpoint")?);
+        let (out_addr, in_addr) =
+            (bulk(false).context("no OUT endpoint")?, bulk(true).context("no IN endpoint")?);
 
-        let mut from_device = interface.endpoint::<Bulk, In>(in_addr)?.reader(protocol::MAX_PACKET.into());
+        let mut from_device =
+            interface.endpoint::<Bulk, In>(in_addr)?.reader(protocol::MAX_PACKET.into());
         from_device.set_read_timeout(TIMEOUT);
-        let mut to_device = interface.endpoint::<Bulk, Out>(out_addr)?.writer(protocol::MAX_PACKET.into());
+        let mut to_device =
+            interface.endpoint::<Bulk, Out>(out_addr)?.writer(protocol::MAX_PACKET.into());
         to_device.set_write_timeout(TIMEOUT);
 
         Ok(Self { from_device, to_device })
@@ -218,9 +241,7 @@ impl Usb {
         self.to_device.flush().context("sending to the device")?;
 
         let mut frame = Vec::new();
-        self.from_device
-            .read_until(0, &mut frame)
-            .context("waiting for the device to answer")?;
+        self.from_device.read_until(0, &mut frame).context("waiting for the device to answer")?;
         if frame.last() != Some(&0) {
             bail!("the device stopped answering mid-message");
         }

@@ -23,11 +23,16 @@ use embedded_graphics::prelude::*;
 
 use crate::app::{Alert, App, Ctx};
 use crate::apps::countdown;
+use crate::effects::{self, Afterglow};
 use crate::input::{Button, Event, Press};
 use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::sound::Sound;
 use crate::{Framebuffer, Rgb888, WIDTH};
 
+/// How long one pulse of the paused digits takes.
+const PAUSE_PULSE_MS: u64 = 1000;
+/// How dim the paused digits get (255 = full): they stay readable.
+const PAUSE_LOW: u8 = 128;
 const WORK_COLOR: Rgb888 = Rgb888::new(255, 60, 40); // tomato
 const SHORT_COLOR: Rgb888 = Rgb888::new(0, 200, 60);
 const LONG_COLOR: Rgb888 = Rgb888::new(40, 120, 255);
@@ -85,6 +90,8 @@ enum Run {
     },
     Paused {
         left_ms: u64,
+        /// When it was paused, so the pulse starts at full.
+        since_ms: u64,
     },
 }
 
@@ -100,6 +107,7 @@ pub struct Pomodoro {
     long_min: u8,
     rounds: u8,
     auto: Auto,
+    glow: Afterglow,
 }
 
 impl Default for Pomodoro {
@@ -120,6 +128,7 @@ impl Pomodoro {
             long_min: 15,
             rounds: 4,
             auto: Auto::Breaks,
+            glow: Afterglow::new(),
         }
     }
 
@@ -136,7 +145,7 @@ impl Pomodoro {
         match self.run {
             Run::Idle => self.duration_ms(self.phase),
             Run::Running { ends_ms } => ends_ms.saturating_sub(now_ms),
-            Run::Paused { left_ms } => left_ms,
+            Run::Paused { left_ms, .. } => left_ms,
         }
     }
 
@@ -244,9 +253,9 @@ impl App for Pomodoro {
                 self.run = Run::Running { ends_ms: now + self.duration_ms(self.phase) };
             }
             (Button::C, Press::Short, Run::Running { ends_ms }) => {
-                self.run = Run::Paused { left_ms: ends_ms.saturating_sub(now) };
+                self.run = Run::Paused { left_ms: ends_ms.saturating_sub(now), since_ms: now };
             }
-            (Button::C, Press::Short, Run::Paused { left_ms }) => {
+            (Button::C, Press::Short, Run::Paused { left_ms, .. }) => {
                 self.run = Run::Running { ends_ms: now + left_ms };
             }
             (Button::C, Press::Long, _) => {
@@ -289,7 +298,11 @@ impl App for Pomodoro {
         let (digits, visible) = match self.run {
             // Not started: dim, so it's clear nothing is counting.
             Run::Idle => (countdown::dim(color), true),
-            Run::Paused { .. } => (color, now % 1000 < 600),
+            // Paused: the digits pulse, dimming to half and back.
+            Run::Paused { since_ms, .. } => (
+                effects::scaled(color, effects::pulse(now - since_ms, PAUSE_PULSE_MS, PAUSE_LOW)),
+                true,
+            ),
             Run::Running { .. } => (color, true),
         };
         if visible {
@@ -311,6 +324,8 @@ impl App for Pomodoro {
             let c = if lit { WORK_COLOR } else { DOT_OFF };
             let Ok(()) = Pixel(Point::new((x0 + 2 * i) as i32, 0), c).draw(fb);
         }
+        // Digits fade out as they change; so does the bar as it shrinks.
+        self.glow.apply(now, fb);
     }
 }
 
@@ -463,6 +478,26 @@ mod tests {
         drop(m);
         assert_eq!(p.phase, Phase::Work);
         assert!(matches!(p.run, Run::Running { .. }), "work started with that same press");
+    }
+
+    #[test]
+    fn digits_fade_as_they_change() {
+        let mut p = Pomodoro::new();
+        tap(&mut p, Button::C, 0); // 25:00, then 24:59 at 1000 ms
+        let draw = |p: &mut Pomodoro, now: u64| {
+            let mut fb = Framebuffer::new();
+            p.render(&ctx(now), &mut fb);
+            fb
+        };
+        let mut now = 0;
+        while now < 1000 {
+            draw(&mut p, now);
+            now += 16;
+        }
+        let changed = draw(&mut p, 1008);
+        p.glow.reset();
+        let fresh = draw(&mut p, 1008);
+        assert!(changed.lit_count() > fresh.lit_count(), "the old digits still glow");
     }
 
     #[test]

@@ -11,6 +11,7 @@
 
 use crate::app::{Alert, App, Ctx};
 use crate::apps::countdown;
+use crate::effects::{self, Afterglow};
 use crate::input::{Button, Event, Press};
 use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::sound::Sound;
@@ -30,16 +31,30 @@ const EDIT_COLOR: Rgb888 = Rgb888::new(255, 170, 60);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Stopped,
-    Running { ends_ms: u64 },
-    Paused { left_ms: u64 },
-    Editing { minutes: u32 },
+    Running {
+        ends_ms: u64,
+    },
+    /// `since_ms`: when it was paused, so the pulse starts at full.
+    Paused {
+        left_ms: u64,
+        since_ms: u64,
+    },
+    Editing {
+        minutes: u32,
+    },
 }
+
+/// How long one pulse of the paused digits takes.
+const PAUSE_PULSE_MS: u64 = 1000;
+/// How dim the paused digits get (255 = full): they stay readable.
+const PAUSE_LOW: u8 = 128;
 
 /// The timer app.
 #[derive(Debug)]
 pub struct Timer {
     minutes: u32,
     state: State,
+    glow: Afterglow,
 }
 
 impl Default for Timer {
@@ -51,7 +66,7 @@ impl Default for Timer {
 impl Timer {
     /// Stopped, set to 5 minutes.
     pub fn new() -> Self {
-        Self { minutes: DEFAULT_MIN, state: State::Stopped }
+        Self { minutes: DEFAULT_MIN, state: State::Stopped, glow: Afterglow::new() }
     }
 
     fn duration_ms(&self) -> u64 {
@@ -63,7 +78,7 @@ impl Timer {
         match self.state {
             State::Stopped => self.duration_ms(),
             State::Running { ends_ms } => ends_ms.saturating_sub(now_ms),
-            State::Paused { left_ms } => left_ms,
+            State::Paused { left_ms, .. } => left_ms,
             State::Editing { minutes } => u64::from(minutes) * 60_000,
         }
     }
@@ -123,9 +138,9 @@ impl App for Timer {
             (State::Stopped, Button::C, Press::Long) => State::Editing { minutes: self.minutes },
 
             (State::Running { ends_ms }, Button::C, Press::Short) => {
-                State::Paused { left_ms: ends_ms.saturating_sub(now) }
+                State::Paused { left_ms: ends_ms.saturating_sub(now), since_ms: now }
             }
-            (State::Paused { left_ms }, Button::C, Press::Short) => {
+            (State::Paused { left_ms, .. }, Button::C, Press::Short) => {
                 State::Running { ends_ms: now + left_ms }
             }
             (State::Running { .. } | State::Paused { .. }, Button::D, Press::Short) => {
@@ -171,8 +186,11 @@ impl App for Timer {
         let left_ms = self.left_ms(now);
         let (color, visible) = match self.state {
             State::Editing { .. } => (EDIT_COLOR, true),
-            // Paused: blink.
-            State::Paused { .. } => (COLOR, now % 1000 < 600),
+            // Paused: the digits pulse, dimming to half and back.
+            State::Paused { since_ms, .. } => (
+                effects::scaled(COLOR, effects::pulse(now - since_ms, PAUSE_PULSE_MS, PAUSE_LOW)),
+                true,
+            ),
             _ => (COLOR, true),
         };
         if visible {
@@ -180,6 +198,13 @@ impl App for Timer {
         }
         if matches!(self.state, State::Running { .. } | State::Paused { .. }) {
             countdown::draw_bar(left_ms, self.duration_ms(), BAR_COLOR, fb);
+        }
+        // Digits fade out as they change. Not while editing: A/B repeat too fast for
+        // ghosts to be anything but a blur.
+        if matches!(self.state, State::Editing { .. }) {
+            self.glow.reset();
+        } else {
+            self.glow.apply(now, fb);
         }
     }
 }
@@ -233,6 +258,70 @@ mod tests {
         short(&mut t, Button::D, 10_000);
         assert_eq!(t.state, State::Stopped);
         assert_eq!(t.left_ms(20_000), 5 * 60_000);
+    }
+
+    /// Frames every 16 ms from `from` to `to`; the last one.
+    fn frames(t: &mut Timer, from: u64, to: u64) -> Framebuffer {
+        let mut fb = Framebuffer::new();
+        let mut now = from;
+        while now <= to {
+            fb = Framebuffer::new();
+            t.render(&ctx(now), &mut fb);
+            now += 16;
+        }
+        fb
+    }
+
+    #[test]
+    fn digits_fade_while_running_not_while_editing() {
+        let mut t = Timer::new();
+        short(&mut t, Button::C, 0); // start: 05:00, then 04:59 at 1000 ms
+        frames(&mut t, 0, 992);
+        let changed = frames(&mut t, 1008, 1008);
+        let mut fresh = Framebuffer::new();
+        t.glow.reset();
+        t.render(&ctx(1008), &mut fresh);
+        assert!(changed.lit_count() > fresh.lit_count(), "the old digits still glow");
+
+        // Editing: A changes the minutes, and nothing of the old value lingers.
+        short(&mut t, Button::C, 2000); // pause
+        press(&mut t, Button::C, Press::Long, 2100);
+        frames(&mut t, 2100, 2400);
+        press(&mut t, Button::A, Press::Down, 2416);
+        let edited = frames(&mut t, 2416, 2416);
+        let mut clean = Framebuffer::new();
+        t.glow.reset();
+        t.render(&ctx(2416), &mut clean);
+        assert_eq!(edited, clean, "no ghosts while editing");
+    }
+
+    #[test]
+    fn paused_digits_dim_and_brighten_again() {
+        use embedded_graphics::pixelcolor::RgbColor;
+        let mut t = Timer::new();
+        short(&mut t, Button::C, 0);
+        short(&mut t, Button::C, 3000); // pause
+        // The brightest channel in each frame, 16 ms apart, over one pulse.
+        let mut levels = Vec::new();
+        let mut now = 3000;
+        while now <= 3000 + PAUSE_PULSE_MS {
+            let fb = frames(&mut t, now, now);
+            let red = (0..crate::HEIGHT - 1) // above the bar
+                .flat_map(|y| (0..crate::WIDTH).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let c = fb.pixel(x, y);
+                    c.r().max(c.g()).max(c.b())
+                })
+                .max()
+                .unwrap_or(0);
+            levels.push(red);
+            now += 16;
+        }
+        let (first, middle, last) = (levels[0], levels[levels.len() / 2], *levels.last().unwrap());
+        assert!(first >= 250 && last >= 240, "full at both ends: {first}, {last}");
+        assert!(middle.abs_diff(PAUSE_LOW) <= 4, "half way down to {PAUSE_LOW}: {middle}");
+        let biggest_step = levels.windows(2).map(|w| w[0].abs_diff(w[1])).max().unwrap();
+        assert!(biggest_step <= 40, "fades both ways, no jumps: {levels:?}");
     }
 
     #[test]

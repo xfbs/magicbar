@@ -2,33 +2,72 @@
 //!
 //! - [`Afterglow`]: pixels that go dark fade out instead of switching off, like an
 //!   old phosphor or filament display
+//! - [`pulse`]: a brightness that falls and rises smoothly, e.g. for something paused
 
 use embedded_graphics::pixelcolor::RgbColor;
 
 use crate::{Framebuffer, HEIGHT, Rgb888, WIDTH};
 
-/// How long a pixel takes to fade from full to dark.
-pub const GLOW_MS: u64 = 350;
+/// How long a pixel glows after going dark. Its value halves every [`HALF_LIFE_MS`],
+/// and whatever is left at the end goes dark.
+pub const GLOW_MS: u64 = 500;
+/// How long the glow takes to halve in value. The display's gamma (2.2) makes the
+/// light halve about twice as fast: a quick drop, then a faint lingering tail, like
+/// a phosphor screen.
+pub const HALF_LIFE_MS: u64 = 100;
 
 const BLACK: Rgb888 = Rgb888::new(0, 0, 0);
+/// Never lit, or dark for longer than the glow lasts.
+const DONE: u16 = u16::MAX;
 
-/// Pixels that go dark fade out over [`GLOW_MS`] instead of switching off; pixels
-/// that light up do so at once. Keep one per app and pass every frame through
-/// [`apply`](Self::apply).
-///
-/// The fade is linear in value. The display's gamma correction should make that
-/// look roughly even to the eye.
+/// The glow's level (255 = full) by milliseconds since the pixel went dark.
+const CURVE: [u8; GLOW_MS as usize] = curve();
+
+/// 255 · 2^(−t / HALF_LIFE_MS) for t = 0, 1, … ms, in 16.16 fixed point: each
+/// millisecond multiplies by [`per_ms`].
+const fn curve() -> [u8; GLOW_MS as usize] {
+    let per_ms = per_ms(HALF_LIFE_MS);
+    let mut out = [0u8; GLOW_MS as usize];
+    let mut level: u64 = 255 << 16;
+    let mut t = 0;
+    while t < GLOW_MS as usize {
+        out[t] = ((level + (1 << 15)) >> 16) as u8; // rounded
+        level = (level * per_ms) >> 16;
+        t += 1;
+    }
+    out
+}
+
+/// 2^(−1/`half_life`) in 16.16 fixed point: the factor that, applied once per
+/// millisecond, halves a value every `half_life` ms. Found by bisection, since
+/// there's no `powf` at compile time.
+const fn per_ms(half_life: u64) -> u64 {
+    let (mut lo, mut hi) = (1u64 << 15, 1u64 << 16);
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        // mid^half_life, in 16.16
+        let mut power: u64 = 1 << 16;
+        let mut i = 0;
+        while i < half_life {
+            power = (power * mid) >> 16;
+            i += 1;
+        }
+        if power > 1 << 15 { hi = mid } else { lo = mid }
+    }
+    hi
+}
+
+/// Pixels that go dark fade out like a phosphor screen (see [`HALF_LIFE_MS`]) and
+/// are gone after [`GLOW_MS`]; pixels that light up do so at once. Keep one per app
+/// and pass every frame through [`apply`](Self::apply).
 #[derive(Clone, Debug)]
 pub struct Afterglow {
     /// Each pixel's colour when it was last lit.
     color: Framebuffer,
-    /// How much of it is left, 255 (full) to 0 (dark).
-    level: [[u8; WIDTH]; HEIGHT],
-    /// When the last frame was, and the part of a level step not yet taken (in
-    /// units of 1/`GLOW_MS`), so the fade takes exactly `GLOW_MS` whatever the frame
-    /// rate.
+    /// How long each pixel has been dark, in ms ([`DONE`]: long enough).
+    dark_ms: [[u16; WIDTH]; HEIGHT],
+    /// When the last frame was.
     last_ms: Option<u64>,
-    carry: u64,
 }
 
 impl Default for Afterglow {
@@ -40,7 +79,7 @@ impl Default for Afterglow {
 impl Afterglow {
     /// Nothing glowing.
     pub fn new() -> Self {
-        Self { color: Framebuffer::new(), level: [[0; WIDTH]; HEIGHT], last_ms: None, carry: 0 }
+        Self { color: Framebuffer::new(), dark_ms: [[DONE; WIDTH]; HEIGHT], last_ms: None }
     }
 
     /// Forget what was glowing (e.g. when the app comes to the front again).
@@ -53,28 +92,50 @@ impl Afterglow {
     pub fn apply(&mut self, now_ms: u64, fb: &mut Framebuffer) {
         let elapsed = self.last_ms.map_or(GLOW_MS, |last| now_ms.saturating_sub(last));
         self.last_ms = Some(now_ms);
-        // How far every glowing pixel fades this frame, out of 255.
-        let total = elapsed.min(GLOW_MS) * 255 + self.carry;
-        let step = (total / GLOW_MS).min(255) as u8;
-        self.carry = if elapsed >= GLOW_MS { 0 } else { total % GLOW_MS };
+        let elapsed = elapsed.min(GLOW_MS) as u16;
 
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
                 let drawn = fb.pixel(x, y);
                 if drawn != BLACK {
-                    // Lit now: full, and remembered for when it goes dark.
+                    // Lit now: remembered for when it goes dark.
                     self.color.set(x, y, drawn);
-                    self.level[y][x] = 255;
+                    self.dark_ms[y][x] = 0;
                     continue;
                 }
-                let level = self.level[y][x].saturating_sub(step);
-                self.level[y][x] = level;
-                if level > 0 {
+                let dark = self.dark_ms[y][x].saturating_add(elapsed);
+                self.dark_ms[y][x] = dark;
+                if let Some(&level) = CURVE.get(usize::from(dark)) {
                     fb.set(x, y, scale(self.color.pixel(x, y), level));
                 }
             }
         }
     }
+}
+
+/// Brightness (255 = full) for a smooth pulse between full and `low`: full at
+/// `elapsed_ms` 0, down to `low` half a `period_ms` later, full again after a whole
+/// one. Symmetric, with gentle turns at both ends (smoothstep). Use with [`scaled`].
+pub fn pulse(elapsed_ms: u64, period_ms: u64, low: u8) -> u8 {
+    let depth = u32::from(255 - low);
+    low + (u32::from(full_pulse(elapsed_ms, period_ms)) * depth / 255) as u8
+}
+
+/// [`pulse`] all the way down to dark.
+fn full_pulse(elapsed_ms: u64, period_ms: u64) -> u8 {
+    let period = period_ms.max(2);
+    let half = period / 2;
+    let into = elapsed_ms % period;
+    // 0 at full, 1000 at dark, back to 0: a triangle…
+    let x = into.min(period - into).min(half) * 1000 / half;
+    // …smoothed: 3x² − 2x³.
+    let s = x * x * (3000 - 2 * x) / 1_000_000;
+    (255 * (1000 - s) / 1000) as u8
+}
+
+/// `color` at `level`/255 of its brightness.
+pub fn scaled(color: Rgb888, level: u8) -> Rgb888 {
+    scale(color, level)
 }
 
 /// `color` at `level`/255 of its brightness.
@@ -112,17 +173,61 @@ mod tests {
     }
 
     #[test]
+    fn pulse_is_smooth_and_symmetric() {
+        let period = 1000;
+        assert_eq!(pulse(0, period, 0), 255, "starts full");
+        assert_eq!(pulse(period / 2, period, 0), 0, "dark half way");
+        assert_eq!(pulse(period, period, 0), 255, "full again");
+        for t in 0..=period / 2 {
+            assert_eq!(pulse(t, period, 0), pulse(period - t, period, 0), "symmetric at {t}");
+        }
+        let levels: Vec<u8> = (0..=period / 2).step_by(16).map(|t| pulse(t, period, 0)).collect();
+        assert!(levels.windows(2).all(|w| w[1] <= w[0]), "falls steadily: {levels:?}");
+        // No jumps: at 60 frames a second, at most ~1/7 of the range per frame…
+        assert!(levels.windows(2).all(|w| w[0] - w[1] <= 36), "{levels:?}");
+        // …and gentle at the turns.
+        assert!(255 - pulse(16, period, 0) <= 4 && pulse(period / 2 - 16, period, 0) <= 4);
+
+        // With a floor: between full and it.
+        assert_eq!(pulse(0, period, 128), 255);
+        assert_eq!(pulse(period / 2, period, 128), 128);
+        assert!((0..period).all(|t| pulse(t, period, 128) >= 128));
+    }
+
+    #[test]
+    fn the_factor_follows_the_half_life() {
+        // 2^(-1/70) · 65536 ≈ 64890.3; a touch more, since every fixed-point step
+        // rounds down (the curve test checks the halving itself).
+        assert!(per_ms(70).abs_diff(64890) <= 3, "{}", per_ms(70));
+        assert!(per_ms(100).abs_diff(65083) <= 3, "{}", per_ms(100));
+        assert!(per_ms(100) > per_ms(70), "a longer half-life fades slower");
+    }
+
+    #[test]
+    fn the_curve_halves_every_half_life() {
+        assert_eq!(CURVE[0], 255);
+        let half = HALF_LIFE_MS as usize;
+        assert!(CURVE[half].abs_diff(128) <= 1, "{}", CURVE[half]);
+        assert!(CURVE[2 * half].abs_diff(64) <= 1, "{}", CURVE[2 * half]);
+        assert!(CURVE.windows(2).all(|w| w[1] <= w[0]), "never brightens");
+        assert!(*CURVE.last().unwrap() < 16, "only a faint tail is cut off at the end");
+    }
+
+    #[test]
     fn a_pixel_going_dark_fades_out() {
         let mut glow = Afterglow::new();
         run(&mut glow, 0, 1000, true);
         let just_after = run(&mut glow, 1016, 1016, false).pixel(3, 4);
         assert!(just_after != BLACK && just_after.r() < 255, "dimmer, not off: {just_after:?}");
 
-        let halfway = run(&mut glow, 1032, 1000 + GLOW_MS / 2, false).pixel(3, 4);
-        assert!((100..160).contains(&halfway.r()), "about half: {halfway:?}");
-        // Same colour, just dimmer: warm white stays warm.
+        // A quick drop: about half after one half-life, and dim soon after…
+        let half = run(&mut glow, 1032, 1000 + HALF_LIFE_MS, false).pixel(3, 4);
+        assert!(half.r().abs_diff(128) <= 4, "about half: {half:?}");
+        // …in the same colour, just dimmer: warm white stays warm.
         let ratio = |c: Rgb888| u32::from(c.g()) * 100 / u32::from(c.r());
-        assert!(ratio(halfway).abs_diff(ratio(WARM)) <= 2, "{halfway:?}");
+        assert!(ratio(half).abs_diff(ratio(WARM)) <= 2, "{half:?}");
+        let tail = run(&mut glow, 1000 + HALF_LIFE_MS + 16, 1000 + GLOW_MS / 2, false).pixel(3, 4);
+        assert!(tail != BLACK && tail.r() < 64, "a faint tail: {tail:?}");
 
         let gone = run(&mut glow, 1000 + GLOW_MS / 2 + 16, 1000 + GLOW_MS + 16, false);
         assert_eq!(gone.pixel(3, 4), BLACK, "gone after {GLOW_MS} ms");

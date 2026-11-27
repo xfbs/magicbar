@@ -20,6 +20,7 @@
 use embedded_graphics::prelude::*;
 
 use crate::app::{App, Ctx};
+use crate::effects::Afterglow;
 use crate::input::{Button, Event, Press};
 use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::text;
@@ -77,6 +78,7 @@ pub struct Alarm {
     state: State,
     /// The local day (days since 1970) it last went off, so it rings once a day.
     last_rang_day: Option<i64>,
+    glow: Afterglow,
 }
 
 impl Default for Alarm {
@@ -96,6 +98,7 @@ impl Alarm {
             snooze_min: 9,
             state: State::Waiting,
             last_rang_day: None,
+            glow: Afterglow::new(),
         }
     }
 
@@ -224,6 +227,9 @@ impl App for Alarm {
                     let Ok(()) = fb.clear(RING_FLASH);
                 }
                 let Ok(()) = text::draw_digit_groups(&[&h, &m], RING_COLOR, fb);
+                // A hard flash: urgent, not smeared by the glow.
+                self.glow.reset();
+                return;
             }
             State::Snoozed { until_ms } => {
                 let secs = until_ms.saturating_sub(now).div_ceil(1000) as u32;
@@ -244,6 +250,8 @@ impl App for Alarm {
                 }
             }
         }
+        // The snooze countdown's digits fade out as they change.
+        self.glow.apply(now, fb);
     }
 }
 
@@ -397,6 +405,37 @@ mod tests {
         let clock = WallClock::new();
         press(&mut a, Button::C, Press::Short, &clock, 0);
         assert_eq!(a.get(0), Value::Toggle(true));
+    }
+
+    #[test]
+    fn ringing_flashes_hard_snooze_fades() {
+        let mut a = on_at_seven();
+        let at = clock_at(0, 7, 0);
+        a.tick(&ctx(&at, 0));
+        assert!(a.is_ringing());
+        let draw = |a: &mut Alarm, now: u64| {
+            let mut fb = Framebuffer::new();
+            a.render(&ctx(&at, now), &mut fb);
+            fb
+        };
+        let mut now = 0;
+        while now < 250 {
+            assert_eq!(draw(&mut a, now).pixel(0, 0), RING_FLASH, "flash on");
+            now += 16;
+        }
+        assert_eq!(draw(&mut a, 256).pixel(0, 0), Rgb888::new(0, 0, 0), "and off at once");
+
+        // Snoozed: the countdown's digits fade as they change.
+        press(&mut a, Button::A, Press::Short, &at, 300);
+        let mut now = 300;
+        while now < 1300 {
+            draw(&mut a, now);
+            now += 16;
+        }
+        let changed = draw(&mut a, 1316);
+        a.glow.reset();
+        let fresh = draw(&mut a, 1316);
+        assert!(changed.lit_count() > fresh.lit_count(), "the old digits still glow");
     }
 
     #[test]

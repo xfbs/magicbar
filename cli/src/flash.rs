@@ -11,18 +11,18 @@ use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use magicbar_flash::Image;
+use magicbar_flash::write::{self, Step};
 use magicbar_protocol::{Request, Response, fingerprint};
 use nusb::MaybeFuture;
 use nusb::transfer::{ControlOut, ControlType, Recipient};
-use picoboot::{Access, Connection, Picoboot};
+use picoboot::Picoboot;
 use picoboot_nusb::UsbDevice;
 
 use crate::config;
 use crate::device::{self, Target};
-use crate::elf::{self, Image};
 
-/// The firmware built into this CLI (see `build.rs`): its load address (4 bytes,
-/// little-endian), then the image. Empty if it was built without.
+/// The firmware built into this CLI (see `build.rs`).
 static FIRMWARE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/firmware.bin"));
 
 /// The RP2350's boot ROM on USB.
@@ -33,15 +33,10 @@ const RESET_INTERFACE: (u8, u8, u8) = (0xFF, 0x00, 0x01);
 const RESET_REQUEST_BOOTSEL: u8 = 0x01;
 /// How long the board may take to restart, either way.
 const RESTART_TIMEOUT: Duration = Duration::from_secs(15);
-/// Written and checked this much at a time (and the progress shown): whole pages.
-const CHUNK: usize = 16 * 1024;
-/// The flash's page: the boot ROM writes and reads whole pages only.
-const PAGE: usize = 256;
 
 /// `magicbar usb flash`.
 pub fn flash(target: &Target) -> Result<()> {
-    let mut image = built_in();
-    pad_to_pages(&mut image.bytes);
+    let image = built_in();
     println!(
         "firmware {} ({}), {} KiB",
         env!("CARGO_PKG_VERSION"),
@@ -51,36 +46,16 @@ pub fn flash(target: &Target) -> Result<()> {
     enter_boot_mode(target)?;
     block_on(async {
         let mut picoboot = boot_rom().await?;
-        let conn = prepare(&mut picoboot).await?;
-        let page = conn.target().flash_page_size() as usize;
-        if page != PAGE {
-            bail!("the boot ROM's flash pages are {page} bytes, not {PAGE}: can't flash it");
-        }
-        let sector = conn.target().flash_sector_size() as usize;
-        let length = image.bytes.len().div_ceil(sector) * sector;
-        step("erasing");
-        conn.flash_erase(image.base, length as u32).await?;
-        for (i, chunk) in image.bytes.chunks(CHUNK).enumerate() {
-            progress("writing", i * CHUNK + chunk.len(), image.bytes.len());
-            conn.flash_write(image.base + (i * CHUNK) as u32, chunk).await?;
-        }
-        println!();
-        for (i, chunk) in image.bytes.chunks(CHUNK).enumerate() {
-            progress("checking", i * CHUNK + chunk.len(), image.bytes.len());
-            let addr = image.base + (i * CHUNK) as u32;
-            let back = conn.flash_read(addr, chunk.len() as u32).await?;
-            if back.get(..chunk.len()) != Some(chunk) {
-                println!();
-                bail!("flash at {addr:#010x} doesn't read back as written: try again");
-            }
-        }
+        let conn = write::prepare(&mut picoboot).await?;
+        let mut shown = None;
+        write::write(conn, &image, |step| show(step, &mut shown)).await?;
         println!();
         step("restarting");
-        conn.reboot(Duration::from_millis(200)).await?;
-        Ok::<_, anyhow::Error>(())
+        write::restart(conn).await?;
+        Ok(())
     })?;
     let (version, commit, _) = wait_for_board(target)?;
-    println!("done: the board runs {version} ({commit}); settings kept");
+    println!("Done. The board runs {version} ({commit}), with its settings kept.");
     Ok(())
 }
 
@@ -111,15 +86,15 @@ pub fn factory_reset(target: &Target, yes: bool) -> Result<()> {
     enter_boot_mode(target)?;
     block_on(async {
         let mut picoboot = boot_rom().await?;
-        let conn = prepare(&mut picoboot).await?;
+        let conn = write::prepare(&mut picoboot).await?;
         step("erasing the settings");
-        conn.flash_erase(elf::SETTINGS_START, elf::SETTINGS_SIZE).await?;
+        write::erase_settings(conn).await?;
         step("restarting");
-        conn.reboot(Duration::from_millis(200)).await?;
-        Ok::<_, anyhow::Error>(())
+        write::restart(conn).await?;
+        Ok(())
     })?;
     let (_, _, new_key) = wait_for_board(target)?;
-    println!("done: the board starts as new, key {}", fingerprint(&new_key));
+    println!("Done. The board starts as new, with the key {}.", fingerprint(&new_key));
 
     // Names this CLI had for it now point at a key that's gone.
     if let Some(old_key) = old_key {
@@ -131,7 +106,7 @@ pub fn factory_reset(target: &Target, yes: bool) -> Result<()> {
         if !gone.is_empty() {
             devices.devices.retain(|_, d| d.key != old);
             devices.save(&dir)?;
-            println!("forgot {} (its old key no longer exists)", gone.join(", "));
+            println!("Forgot {}: its old key no longer exists.", gone.join(", "));
         }
     }
     Ok(())
@@ -145,8 +120,7 @@ fn block_on<T>(work: impl std::future::Future<Output = Result<T>>) -> Result<T> 
 
 /// The image built into this CLI (the `flash` feature always builds one in).
 fn built_in() -> Image {
-    let (base, bytes) = FIRMWARE.split_first_chunk::<4>().expect("build.rs embeds the firmware");
-    Image { base: u32::from_le_bytes(*base), bytes: bytes.to_vec() }
+    Image::from_embedded(FIRMWARE).expect("build.rs embeds the firmware")
 }
 
 /// Get the board into boot mode: already there, or restart it through the reset
@@ -232,14 +206,6 @@ async fn boot_rom() -> Result<Picoboot> {
     }
 }
 
-/// Connected, with flash to ourselves (the boot ROM's USB drive ejected).
-async fn prepare(picoboot: &mut Picoboot) -> Result<&mut Connection> {
-    let conn = picoboot.connect().await?;
-    conn.set_exclusive_access(Access::ExclusiveAndEject).await?;
-    conn.exit_xip().await?;
-    Ok(conn)
-}
-
 /// Wait for the board to be back running magicbar; its firmware version, commit and
 /// key.
 fn wait_for_board(target: &Target) -> Result<(String, String, [u8; 32])> {
@@ -258,36 +224,25 @@ fn wait_for_board(target: &Target) -> Result<(String, String, [u8; 32])> {
     }
 }
 
-/// The image padded with `0xFF` (erased flash) to whole pages: written and read
-/// back as it is, nothing filled in by anyone else.
-fn pad_to_pages(bytes: &mut Vec<u8>) {
-    bytes.resize(bytes.len().div_ceil(PAGE) * PAGE, 0xFF);
-}
-
 /// A step, on its own line.
 fn step(what: &str) {
     println!("{what}…");
 }
 
-/// How far a step has got, updated in place (end the line with `println!()`).
-fn progress(what: &str, done: usize, total: usize) {
+/// Show `step`: erasing on its own line, writing and checking as a percentage
+/// updated in place. `shown` is the step showing, to end its line when the next
+/// begins.
+fn show(step_now: Step, shown: &mut Option<std::mem::Discriminant<Step>>) {
+    let kind = std::mem::discriminant(&step_now);
+    if shown.is_some_and(|k| k != kind) {
+        println!();
+    }
+    *shown = Some(kind);
+    let (what, done, total) = match step_now {
+        Step::Erasing => return print!("erasing…"),
+        Step::Writing(done, total) => ("writing", done, total),
+        Step::Checking(done, total) => ("checking", done, total),
+    };
     print!("\r{what} {:3} %", done * 100 / total.max(1));
     let _ = std::io::stdout().flush();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn images_are_padded_to_whole_pages_with_erased_bytes() {
-        let mut bytes = vec![1; 2 * PAGE + 3];
-        pad_to_pages(&mut bytes);
-        assert_eq!(bytes.len(), 3 * PAGE);
-        assert!(bytes[2 * PAGE + 3..].iter().all(|&b| b == 0xFF));
-        let mut exact = vec![1; PAGE];
-        pad_to_pages(&mut exact);
-        assert_eq!(exact.len(), PAGE, "already whole: unchanged");
-        assert_eq!(CHUNK % PAGE, 0, "chunks are whole pages too");
-    }
 }

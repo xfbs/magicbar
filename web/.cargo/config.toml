@@ -1,0 +1,6 @@
+[build]
+target = "wasm32-unknown-unknown"
+
+# WebUSB is still "unstable" in web-sys, which nusb uses in the browser.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg=web_sys_unstable_apis"]

@@ -1,8 +1,6 @@
 //! The firmware as one flat image to write to flash: the loadable parts of its ELF
-//! file, placed by their load addresses, gaps filled with `0xFF` (erased flash).
-//!
-//! Used by the build script (to embed the firmware in the CLI) and by tests, so it
-//! needs nothing but `std`.
+//! file, placed by their load addresses, gaps filled with `0xFF` (erased flash),
+//! padded to whole pages.
 
 /// Where the RP2350's flash starts in its address space.
 pub const FLASH_START: u32 = 0x1000_0000;
@@ -10,17 +8,42 @@ pub const FLASH_START: u32 = 0x1000_0000;
 pub const SETTINGS_START: u32 = FLASH_START + 0x1F_0000;
 /// How big the settings area is.
 pub const SETTINGS_SIZE: u32 = 0x1_0000;
+/// The flash's page: the boot ROM writes and reads whole pages only.
+pub const PAGE: usize = 256;
 
 /// A flat image, and the address its first byte goes to.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Image {
+    /// Where the first byte goes.
     pub base: u32,
+    /// What to write.
     pub bytes: Vec<u8>,
+}
+
+impl Image {
+    /// As embedded in a program: the base address (4 bytes, little-endian), then
+    /// the bytes.
+    pub fn to_embedded(&self) -> Vec<u8> {
+        let mut out = self.base.to_le_bytes().to_vec();
+        out.extend_from_slice(&self.bytes);
+        out
+    }
+
+    /// Back from [`to_embedded`](Self::to_embedded). `None` if it's too short.
+    pub fn from_embedded(embedded: &[u8]) -> Option<Self> {
+        let (base, bytes) = embedded.split_first_chunk::<4>()?;
+        Some(Self { base: u32::from_le_bytes(*base), bytes: bytes.to_vec() })
+    }
+
+    /// Padded with `0xFF` (erased flash) to whole pages, so it's written and read
+    /// back exactly as it is.
+    pub fn pad_to_pages(&mut self) {
+        self.bytes.resize(self.bytes.len().div_ceil(PAGE) * PAGE, 0xFF);
+    }
 }
 
 /// The loadable parts of a 32-bit little-endian ELF file (as the firmware build
 /// makes), as one image. Errors say what's wrong in a few words.
-#[cfg_attr(not(test), allow(dead_code))] // the build script uses it
 pub fn image(elf: &[u8]) -> Result<Image, String> {
     let u16_at = |at: usize| -> Result<u16, String> {
         Ok(u16::from_le_bytes(elf.get(at..at + 2).ok_or("cut short")?.try_into().unwrap()))
@@ -107,6 +130,16 @@ mod tests {
         ]);
         let image = image(&file).unwrap();
         assert_eq!(image, Image { base: FLASH_START, bytes: vec![1, 2, 0xFF, 0xFF, 3, 4] });
+    }
+
+    #[test]
+    fn padded_to_whole_pages_and_back() {
+        let mut image = Image { base: FLASH_START, bytes: vec![1; 2 * PAGE + 3] };
+        image.pad_to_pages();
+        assert_eq!(image.bytes.len(), 3 * PAGE);
+        assert!(image.bytes[2 * PAGE + 3..].iter().all(|&b| b == 0xFF));
+        assert_eq!(Image::from_embedded(&image.to_embedded()), Some(image));
+        assert_eq!(Image::from_embedded(&[1, 2]), None);
     }
 
     #[test]

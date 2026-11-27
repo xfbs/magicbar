@@ -1078,6 +1078,7 @@ dependencies = [
  "gethostname",
  "getrandom 0.3.4",
  "heapless 0.9.4",
+ "magicbar-flash",
  "magicbar-protocol",
  "magicbar-server",
  "nusb",
@@ -1103,6 +1104,13 @@ dependencies = [
  "heapless 0.9.4",
  "sequential-storage",
  "x25519-dalek",
+]
+
+[[package]]
+name = "magicbar-flash"
+version = "0.1.0"
+dependencies = [
+ "picoboot",
 ]
 
 [[package]]

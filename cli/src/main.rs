@@ -6,8 +6,6 @@
 mod config;
 mod device;
 #[cfg(feature = "flash")]
-mod elf;
-#[cfg(feature = "flash")]
 mod flash;
 mod parse;
 mod remote;

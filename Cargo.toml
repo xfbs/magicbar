@@ -1,7 +1,8 @@
 [workspace]
-members = ["core", "simulator", "protocol", "cli", "server"]
-# The firmware builds for thumbv8m.main-none-eabihf and is its own workspace.
-exclude = ["firmware"]
+members = ["core", "simulator", "protocol", "cli", "server", "flash"]
+# The firmware (thumbv8m.main-none-eabihf) and the web app (wasm32) build for
+# other targets: each is its own workspace.
+exclude = ["firmware", "web"]
 resolver = "3"
 
 [workspace.package]

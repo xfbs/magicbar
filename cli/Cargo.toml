@@ -14,9 +14,13 @@ path = "src/main.rs"
 # `magicbar usb flash` and `factory-reset`. Builds the firmware (`cargo build
 # --release` in firmware/) into the CLI, so it needs the firmware's target:
 # `rustup target add thumbv8m.main-none-eabihf`. Release builds have it.
-flash = ["dep:picoboot", "dep:picoboot-nusb", "dep:pollster"]
+flash = ["dep:magicbar-flash", "dep:picoboot", "dep:picoboot-nusb", "dep:pollster"]
+
+[build-dependencies]
+magicbar-flash = { path = "../flash" }
 
 [dependencies]
+magicbar-flash = { path = "../flash", features = ["picoboot"], optional = true }
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }

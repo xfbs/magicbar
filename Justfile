@@ -39,3 +39,7 @@ deny:
 # Install the CLI with the firmware built in (`magicbar usb flash`).
 cli:
   cargo install --path cli --features flash --locked
+
+# The web app: serve it locally (Chrome or Edge, for WebUSB) and open it.
+web:
+  cd web && trunk serve --open

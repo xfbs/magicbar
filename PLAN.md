@@ -125,11 +125,16 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
 - [ ] Cookie logins (random 256-bit, `HttpOnly`, `Secure`, `SameSite`; the server
   keeps a hash), the list of logins, settings, Wi-Fi
 - [ ] Decide how the server's per-address limits work behind a reverse proxy
-- [ ] **Flashing over WebUSB** (Chrome and Edge; not Firefox or Safari): the page
-  sends `Bootsel` to the running board, then writes the firmware to the boot ROM
-  over PICOBOOT (the browser asks for each device once). A new board: hold BOOTSEL
-  while plugging in. Carries its matching firmware like the CLI. Linux needs a
-  udev rule (the CLI does too); Windows the WinUSB descriptors
+- [x] **Flashing over WebUSB** (Chrome and Edge): `web/`, a Yew page (`just web`)
+  that connects to a board, shows what it runs, and flashes the firmware it
+  carries. Restarts the board into boot mode, the browser asks once more for
+  "RP2350 Boot", then erase / write / check with a progress bar and the board is
+  found again without asking. A new board: BOOTSEL. Shares `flash/`
+  (`magicbar-flash`) with the CLI; `web/src/boot.rs` is a WebUSB transport for
+  `picoboot`
+- [ ] Web app: build it in CI (release, with the size), host it on
+  magicbar.xfbs.net (WebUSB needs HTTPS), timeouts for a boot ROM that stops
+  answering
 - [ ] **Setup in the browser** over WebUSB, like `magicbar usb setup` (Wi-Fi,
   clock): a board can be set up without installing anything
 
@@ -146,8 +151,9 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
 **CLI:**
 
 - [ ] Coloured `logs` output (by level)
-- [ ] No parenthesised remarks like `(device went away, waiting…)`: plain
-  sentences, consistent everywhere
+- [ ] **A pass over all CLI text** (messages, errors, help): plain sentences, no
+  semicolons joining two thoughts (`…; settings kept`), no parenthesised remarks
+  (`(device went away, waiting…)`), the same words for the same things everywhere
 
 **Board:**
 

@@ -1,0 +1,21 @@
+[package]
+publish = false
+name = "magicbar-panel"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "The board's apps in a web page: magicbar-core in WebAssembly, for the website's LED panel"
+
+# Builds for wasm32-unknown-unknown (with `trunk`), so it's its own workspace, like
+# the firmware and the web app.
+[workspace]
+
+[dependencies]
+magicbar-core = { path = "../core" }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+
+[profile.release]
+# Small: it loads with the homepage.
+opt-level = "s"
+lto = true

@@ -44,14 +44,20 @@ cli:
 web:
   cd web && trunk serve --open
 
-# The website (site/, Zola) with the web app built in at /app/: serve it locally.
-site: site-app
+# The website (site/, Zola) with the web app at /app/ and the live panel at
+# /panel/: serve it locally.
+site: site-app site-panel
   cd site && zola serve
 
 # Build the website into site/public/, as CI does.
-site-build: site-app
+site-build: site-app site-panel
   cd site && zola build
 
 # The web app, built into the site at /app/.
 site-app:
   cd web && trunk build --release --public-url /app/ --dist ../site/static/app
+
+# The homepage's live panel (magicbar-core in WebAssembly), at /panel/.
+site-panel:
+  cd panel && trunk build --release --filehash false --public-url /panel/ --dist ../site/static/panel
+  rm -f site/static/panel/index.html

@@ -1,3 +1,5 @@
 public/
 # The web app (web/), built in by `just site` and CI.
 static/app/
+# The live panel (panel/), likewise.
+static/panel/

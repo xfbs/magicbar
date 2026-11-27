@@ -137,8 +137,9 @@ pre {
 }
 
 /* LED panel: 53 × 11 dots. Fast on, slow off = the afterglow. */
-led-panel {
-  display: block; background: #0f0d0b; border-radius: 14px;
+led-panel { display: block; }
+.led-frame {
+  background: #0f0d0b; border-radius: 14px;
   padding: 3.4% 3.8%; box-shadow: inset 0 0 0 1px #2a241e;
 }
 .led-grid { display: grid; grid-template-columns: repeat(53, minmax(0, 1fr)); }
@@ -156,3 +157,21 @@ led-panel {
 @media (prefers-reduced-motion: reduce) {
   .led-px { transition: none; }
 }
+
+/* The real panel (interactive): the board's code does its own fades, and its
+   buttons sit beside the frame, as on the board. */
+led-panel.live .led-px { transition: none; }
+led-panel.live {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center; gap: clamp(10px, 2vw, 20px);
+}
+led-panel:focus-visible { outline: 3px solid var(--ink); outline-offset: 6px; }
+.led-buttons { display: flex; flex-direction: column; gap: 6px; }
+.led-buttons button {
+  display: grid; place-items: center; width: 30px; height: 30px; padding: 0;
+  color: #d8d2c6; background: #1e1a16; border: 1px solid #3a322a; border-radius: 6px;
+  cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.led-buttons svg { width: 16px; height: 16px; }
+.led-buttons button:hover { border-color: #5a4c3e; }
+.led-buttons button.held { background: var(--accent); color: var(--ink); border-color: var(--accent); }

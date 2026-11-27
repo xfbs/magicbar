@@ -1,5 +1,6 @@
-# magicbar.org: the website (site/, Zola) with the web app (web/) built in at /app/,
-# published to GitHub Pages on every push to main.
+# magicbar.org: the website (site/, Zola) with the web app (web/) built in at /app/
+# and the homepage's live panel (panel/) at /panel/, published to GitHub Pages on
+# every push to main.
 #
 # Once, in the repository's settings: Pages → Source: "GitHub Actions", and the
 # custom domain magicbar.org.
@@ -37,6 +38,7 @@ jobs:
         with:
           workspaces: |
             web -> target
+            panel -> target
             firmware -> target
       - uses: taiki-e/install-action@v2
         with:
@@ -44,6 +46,11 @@ jobs:
       - name: Web app
         working-directory: web
         run: trunk build --release --public-url /app/ --dist ../site/static/app
+      - name: Live panel
+        working-directory: panel
+        run: |
+          trunk build --release --filehash false --public-url /panel/ --dist ../site/static/panel
+          rm ../site/static/panel/index.html
       - name: Site
         working-directory: site
         run: zola build

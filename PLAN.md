@@ -56,9 +56,12 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
 - [x] **magicbar.org:** `site/` (Zola 0.23, design "Instrument manual"), the web
   app built in at `/app/`, published to GitHub Pages by `site.yml` on every push
   to `main`. `just site` serves it locally
-- [ ] **The panel on the homepage runs the real code:** `core` compiled to
-  WebAssembly behind the existing `<led-panel>`, with clickable A/B/C/D and the
-  keyboard; the JS panel stays as the fallback, a still clock with reduced motion
+- [x] **The panel on the homepage runs the real code:** `panel/` (`magicbar-core`
+  in WebAssembly, 69 KB) behind the existing `<led-panel interactive>`, with
+  clickable buttons (A–D, sleep, volume, brightness) and keys when focused; the JS
+  preview shows while it loads and stays if it can't, and with reduced motion
+- [ ] The panel's sounds (the board's chimes) through the browser's audio, muted
+  until clicked
 - [ ] Self-host the fonts (now from Google Fonts)
 - [ ] **Releases:** see below
 - [ ] **The server at api.magicbar.org** (AlmaLinux 9, x86_64): two channels,

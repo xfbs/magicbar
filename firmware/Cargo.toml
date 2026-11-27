@@ -25,7 +25,7 @@ embassy-futures = "0.1.2"
 cortex-m = "0.7.9"
 cortex-m-rt = "0.7.7"
 log = "0.4"
-panic-halt = "1.0.0"
+critical-section = "1"
 static_cell = "2.1.1"
 embassy-embedded-hal = "0.6"
 magicbar-protocol = { version = "0.1.0", path = "../protocol" }

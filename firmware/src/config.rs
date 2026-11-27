@@ -10,8 +10,13 @@ use embassy_sync::channel::Channel;
 use magicbar_core::app::{Manager, SetError};
 use magicbar_core::settings::{Kind as CoreKind, Value as CoreValue};
 use magicbar_core::Rgb888;
+use magicbar_core::net::{self as net, Credentials};
 use magicbar_core::zone::TimeZone;
-use magicbar_protocol::{Error, Info, Kind, Label, Name, Request, Response, SettingInfo, VERSION, Value, Zone};
+use magicbar_protocol::{
+    Error, Info, Kind, Label, Name, Network, Request, Response, SettingInfo, VERSION, Value, WifiInfo, WifiState, Zone,
+};
+
+use crate::wifi;
 
 /// Requests from the USB task, waiting for the main loop.
 pub static REQUESTS: Channel<CriticalSectionRawMutex, Request, 1> = Channel::new();
@@ -19,8 +24,10 @@ pub static REQUESTS: Channel<CriticalSectionRawMutex, Request, 1> = Channel::new
 pub static RESPONSES: Channel<CriticalSectionRawMutex, Response, 1> = Channel::new();
 
 /// Something to do after the response has gone out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum After {
+    /// Save this Wi-Fi network (`None`: forget it) and tell the Wi-Fi task.
+    Wifi(Option<Credentials>),
     /// Nothing.
     Nothing,
     /// Save the time now (it was just set).
@@ -86,8 +93,50 @@ pub fn handle<const N: usize>(request: Request, manager: &mut Manager<'_, N>, no
             };
             (response, After::Nothing)
         }
+        Request::WifiStatus => (Response::Wifi(wifi_info(wifi::status())), After::Nothing),
+        Request::WifiSet { ssid, password } => {
+            let creds = Credentials {
+                ssid: net::Ssid::try_from(ssid.as_str()).unwrap_or_default(),
+                password: net::Password::try_from(password.as_str()).unwrap_or_default(),
+            };
+            match creds.validate() {
+                Ok(()) => (Response::Done, After::Wifi(Some(creds))),
+                Err(_) => (Response::Error(Error::InvalidCredentials), After::Nothing),
+            }
+        }
+        Request::WifiForget => (Response::Done, After::Wifi(None)),
+        Request::WifiScan => {
+            wifi::start_scan();
+            (Response::Done, After::Nothing)
+        }
+        Request::WifiScanResult(n) => {
+            let (done, found) = wifi::scan_result(n.into());
+            let network = found.map(|f| Network {
+                ssid: magicbar_protocol::Ssid::try_from(f.ssid.as_str()).unwrap_or_default(),
+                rssi: f.rssi,
+                channel: f.channel,
+                secured: f.secured,
+            });
+            (Response::ScanResult { done, network }, After::Nothing)
+        }
         Request::Reboot => (Response::Done, After::Reboot),
         Request::Bootsel => (Response::Done, After::Bootsel),
+    }
+}
+
+fn wifi_info(s: net::WifiStatus) -> WifiInfo {
+    WifiInfo {
+        state: match s.state {
+            net::WifiState::Starting => WifiState::Starting,
+            net::WifiState::Off => WifiState::Off,
+            net::WifiState::Connecting { attempt } => WifiState::Connecting(attempt),
+            net::WifiState::Joined => WifiState::Joined,
+            net::WifiState::Connected => WifiState::Connected,
+            net::WifiState::Retrying { reason } => WifiState::Retrying(reason),
+        },
+        ssid: magicbar_protocol::Ssid::try_from(s.ssid.as_str()).unwrap_or_default(),
+        ip: s.ip,
+        rssi: s.rssi,
     }
 }
 

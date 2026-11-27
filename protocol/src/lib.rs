@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 /// - 1: first version
 /// - 2: time zones as POSIX TZ strings (`SetTime`, `Info`)
 /// - 3: `Log`
-pub const VERSION: u16 = 3;
+/// - 4: Wi-Fi (`WifiStatus`, `WifiSet`, `WifiForget`, `WifiScan`, `WifiScanResult`)
+pub const VERSION: u16 = 4;
 
 /// USB vendor ID the device uses (Raspberry Pi, as for pico-sdk devices).
 pub const USB_VID: u16 = 0x2e8a;
@@ -47,6 +48,10 @@ pub type Label = heapless::String<10>;
 pub type Text = heapless::String<128>;
 /// A POSIX TZ string, e.g. `CET-1CEST,M3.5.0,M10.5.0/3`.
 pub type Zone = heapless::String<48>;
+/// A Wi-Fi network name.
+pub type Ssid = heapless::String<32>;
+/// A Wi-Fi passphrase (8..=63 characters, or empty for an open network).
+pub type Password = heapless::String<64>;
 
 /// From the CLI to the device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +89,21 @@ pub enum Request {
         /// Position to read from. 0 for everything still kept.
         from: u64,
     },
+    /// How Wi-Fi is doing. Answered with [`Response::Wifi`].
+    WifiStatus,
+    /// Use this network from now on (saved), and join it.
+    WifiSet {
+        /// Network name.
+        ssid: Ssid,
+        /// Passphrase; empty for an open network. Never sent back.
+        password: Password,
+    },
+    /// Forget the network and disconnect.
+    WifiForget,
+    /// Start looking for networks; read them with [`Request::WifiScanResult`].
+    WifiScan,
+    /// Network `n` found by the last scan.
+    WifiScanResult(u8),
     /// Restart (saves pending settings first). Answered before restarting.
     Reboot,
     /// Restart into the boot ROM's USB mode, for flashing. Answered before restarting.
@@ -107,6 +127,15 @@ pub enum Response {
         /// Position after the newest byte. Smaller than `from` if the device restarted.
         end: u64,
     },
+    /// Answer to [`Request::WifiStatus`].
+    Wifi(WifiInfo),
+    /// Answer to [`Request::WifiScanResult`].
+    ScanResult {
+        /// Whether the scan has finished (results may still be coming in if not).
+        done: bool,
+        /// Network `n`, if there are that many.
+        network: Option<Network>,
+    },
     /// The request was carried out.
     Done,
     /// It wasn't.
@@ -128,6 +157,49 @@ pub struct Info {
     pub utc_offset_min: i32,
     /// Its time zone as a POSIX TZ string (empty for UTC).
     pub zone: Zone,
+}
+
+/// How Wi-Fi is doing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WifiInfo {
+    /// Where it is.
+    pub state: WifiState,
+    /// The network it's set to (empty if none).
+    pub ssid: Ssid,
+    /// IPv4 address, once connected.
+    pub ip: Option<[u8; 4]>,
+    /// Signal strength in dBm while connected.
+    pub rssi: Option<i16>,
+}
+
+/// Where Wi-Fi is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WifiState {
+    /// The chip is starting.
+    Starting,
+    /// No network set.
+    Off,
+    /// Trying to join (attempt number, from 1).
+    Connecting(u32),
+    /// Joined, waiting for an address.
+    Joined,
+    /// Joined, with an address.
+    Connected,
+    /// The last attempt failed (why); retrying after a pause.
+    Retrying(heapless::String<24>),
+}
+
+/// A network found by a scan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Network {
+    /// Its name.
+    pub ssid: Ssid,
+    /// Signal strength in dBm.
+    pub rssi: i16,
+    /// Radio channel (2.4 GHz: 1..=14).
+    pub channel: u8,
+    /// Whether it needs a passphrase.
+    pub secured: bool,
 }
 
 /// One setting: where it lives, what it holds, and its value.
@@ -205,6 +277,9 @@ pub enum Error {
     InvalidValue,
     /// The device couldn't make sense of the TZ string.
     InvalidZone,
+    /// Wi-Fi credentials that can't work (no name, or a passphrase that isn't 8..=63
+    /// characters).
+    InvalidCredentials,
 }
 
 /// Encode `message` into `buf` (COBS, ending in `0`), returning the bytes to send.
@@ -273,6 +348,25 @@ mod tests {
             utc_offset_min: i32::MIN,
             zone: Zone::try_from("x".repeat(48).as_str()).unwrap(),
         }));
+        round_trip(Request::WifiSet {
+            ssid: Ssid::try_from("x".repeat(32).as_str()).unwrap(),
+            password: Password::try_from("y".repeat(64).as_str()).unwrap(),
+        });
+        round_trip(Response::Wifi(WifiInfo {
+            state: WifiState::Retrying(heapless::String::try_from("x".repeat(24).as_str()).unwrap()),
+            ssid: Ssid::try_from("x".repeat(32).as_str()).unwrap(),
+            ip: Some([255; 4]),
+            rssi: Some(i16::MIN),
+        }));
+        round_trip(Response::ScanResult {
+            done: true,
+            network: Some(Network {
+                ssid: Ssid::try_from("x".repeat(32).as_str()).unwrap(),
+                rssi: -90,
+                channel: 13,
+                secured: true,
+            }),
+        });
         round_trip(Response::Log {
             start: u64::MAX,
             data: (0..LOG_CHUNK).map(|i| i as u8).collect(), // zeros included

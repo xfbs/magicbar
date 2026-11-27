@@ -307,9 +307,9 @@ Wi-Fi: `cyw43` + `cyw43-pio` 0.10 (built on embassy-rp 0.10, like the display
 driver) on PIO1, DMA channel 3. The chip's own firmware (~230 KiB) is built in.
 2.4 GHz networks only.
 
-- [ ] **3a Bring-up:** chip firmware, join a network given at build time (dev
+- [x] **3a Bring-up:** chip firmware, join a network given at build time (dev
   only), DHCP, log the IP. Display, audio and USB keep working
-- [ ] **3b Credentials:** one network, stored in flash (unencrypted; the CLI can
+- [x] **3b Credentials:** one network, stored in flash (unencrypted; the CLI can
   set but never read the password). Wi-Fi manager with retry (1 s → 60 s, pure
   logic in `core`). Protocol v4: `magicbar wifi`, `wifi set`, `wifi scan`,
   `wifi forget`, `magicbar setup` (Wi-Fi + time)

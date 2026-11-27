@@ -19,6 +19,7 @@ use sequential_storage::cache::{Cache, Uncached};
 use sequential_storage::map::{MapConfig, MapStorage, SerializationError, Value as StoredValue};
 
 use crate::app::Manager;
+use crate::net::{Credentials, Password, Ssid};
 use crate::settings::Value;
 use crate::zone::{TimeZone, ZoneText};
 
@@ -55,6 +56,8 @@ pub const fn key(scope: &str, name: &str) -> Key {
 pub const TIME_KEY: Key = key("SYS", "UNIX_MS");
 /// Where the time zone is kept, as its TZ string.
 pub const ZONE_KEY: Key = key("SYS", "ZONE");
+/// Where the Wi-Fi network is kept. An empty name means "forgotten".
+pub const WIFI_KEY: Key = key("SYS", "WIFI");
 /// Where a fixed UTC offset was kept before time zones had daylight saving. Only
 /// read, so settings saved then still load.
 const OLD_UTC_KEY: Key = key("SYS", "UTC");
@@ -68,6 +71,8 @@ pub enum Stored {
     UnixMs(i64),
     /// A time zone's TZ string.
     Zone(ZoneText),
+    /// The Wi-Fi network (unencrypted: anyone with the board can read the flash).
+    Wifi(Credentials),
 }
 
 // Tags for the stored bytes. Never reuse a number: old flash contents would be misread.
@@ -78,15 +83,22 @@ const TAG_TIME: u8 = 3;
 const TAG_DATE: u8 = 4;
 const TAG_UNIX_MS: u8 = 16;
 const TAG_ZONE: u8 = 17;
+const TAG_WIFI: u8 = 18;
 
 impl<'a> StoredValue<'a> for Stored {
     fn serialize_into(&self, buffer: &mut [u8]) -> Result<usize, SerializationError> {
-        let mut bytes = heapless::Vec::<u8, { 2 + crate::zone::MAX_LEN }>::new();
+        let mut bytes = heapless::Vec::<u8, 104>::new();
         let mut put = |b: &[u8]| bytes.extend_from_slice(b).map_err(|_| SerializationError::InvalidData);
         match self {
             Stored::Zone(text) => {
                 put(&[TAG_ZONE, text.len() as u8])?;
                 put(text.as_bytes())?;
+            }
+            Stored::Wifi(c) => {
+                put(&[TAG_WIFI, c.ssid.len() as u8])?;
+                put(c.ssid.as_bytes())?;
+                put(&[c.password.len() as u8])?;
+                put(c.password.as_bytes())?;
             }
             &Stored::Setting(Value::Toggle(on)) => put(&[TAG_TOGGLE, on.into()])?,
             &Stored::Setting(Value::Choice(i)) => put(&[TAG_CHOICE, i.min(255) as u8])?,
@@ -134,6 +146,20 @@ impl<'a> StoredValue<'a> for Stored {
                 let len = usize::from(take(1)?[0]);
                 let text = core::str::from_utf8(&rest[1..].get(..len).ok_or(BAD)?).map_err(|_| BAD)?;
                 (Stored::Zone(ZoneText::try_from(text).map_err(|_| BAD)?), 2 + len)
+            }
+            TAG_WIFI => {
+                let ssid_len = usize::from(take(1)?[0]);
+                let ssid = rest.get(1..1 + ssid_len).ok_or(BAD)?;
+                let pw_len = usize::from(*rest.get(1 + ssid_len).ok_or(BAD)?);
+                let pw = rest.get(2 + ssid_len..2 + ssid_len + pw_len).ok_or(BAD)?;
+                fn text(b: &[u8]) -> Result<&str, SerializationError> {
+                    core::str::from_utf8(b).map_err(|_| SerializationError::InvalidFormat)
+                }
+                let creds = Credentials {
+                    ssid: Ssid::try_from(text(ssid)?).map_err(|_| BAD)?,
+                    password: Password::try_from(text(pw)?).map_err(|_| BAD)?,
+                };
+                (Stored::Wifi(creds), 3 + ssid_len + pw_len)
             }
             TAG_UNIX_MS => {
                 let ms = i64::from_le_bytes(take(8)?.try_into().map_err(|_| BAD)?);
@@ -260,7 +286,7 @@ pub struct Loaded {
 pub struct Store<F: NorFlash> {
     map: Option<Map<F>>,
     range: Range<u32>,
-    buffer: [u8; 80],
+    buffer: [u8; 128],
 }
 
 impl<F: NorFlash> Store<F> {
@@ -270,7 +296,7 @@ impl<F: NorFlash> Store<F> {
         Self {
             map: Some(map),
             range,
-            buffer: [0; 80],
+            buffer: [0; 128],
         }
     }
 
@@ -416,9 +442,14 @@ pub(crate) mod tests {
             Stored::UnixMs(1_764_000_000_000),
             Stored::Zone(ZoneText::try_from("CET-1CEST,M3.5.0,M10.5.0/3").unwrap()),
             Stored::Zone(ZoneText::try_from("x".repeat(crate::zone::MAX_LEN).as_str()).unwrap()),
+            Stored::Wifi(Credentials {
+                ssid: Ssid::try_from("x".repeat(32).as_str()).unwrap(),
+                password: Password::try_from("y".repeat(64).as_str()).unwrap(),
+            }),
+            Stored::Wifi(Credentials { ssid: Ssid::new(), password: Password::new() }),
         ];
         for v in values {
-            let mut buf = [0u8; 64];
+            let mut buf = [0u8; 128];
             let n = v.serialize_into(&mut buf).unwrap();
             assert_eq!(Stored::deserialize_from(&buf[..n]).unwrap(), (v, n));
         }
@@ -575,6 +606,19 @@ pub(crate) mod tests {
         saver.due(1000, &snap(&[(1, 5), (2, 0)]));
         assert_eq!(saver.flush(&snap(&[(1, 5), (2, 0)])), snap(&[(1, 5)]));
         assert!(saver.due(10_000, &snap(&[(1, 5), (2, 0)])).is_empty(), "not written twice");
+    }
+
+    #[test]
+    fn wifi_credentials_survive_and_can_be_forgotten() {
+        block_on(async {
+            let mut store = Store::new(erased_flash(4), 0..4 * 4096);
+            let home = Credentials { ssid: Ssid::try_from("home").unwrap(), password: Password::try_from("correct horse").unwrap() };
+            store.save(WIFI_KEY, Stored::Wifi(home.clone())).await.unwrap();
+            assert_eq!(store.get(WIFI_KEY).await, Ok(Some(Stored::Wifi(home))));
+            let forgotten = Credentials { ssid: Ssid::new(), password: Password::new() };
+            store.save(WIFI_KEY, Stored::Wifi(forgotten.clone())).await.unwrap();
+            assert_eq!(store.get(WIFI_KEY).await, Ok(Some(Stored::Wifi(forgotten))));
+        });
     }
 
     #[test]

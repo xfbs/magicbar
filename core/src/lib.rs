@@ -13,6 +13,7 @@
 //! - [`settings`], [`menu`]: what apps let you change, and the menu that changes it
 //! - [`time`], [`zone`]: wall clock, calendar, time zones with daylight saving
 //! - [`persist`]: saving settings across reboots
+//! - [`net`]: Wi-Fi credentials and status, as plain data
 //! - [`scene`], [`text`]: drawing helpers
 #![cfg_attr(not(test), no_std)]
 
@@ -23,6 +24,7 @@ pub mod input;
 pub mod levels;
 pub mod logring;
 pub mod menu;
+pub mod net;
 pub mod persist;
 pub mod scene;
 pub mod settings;

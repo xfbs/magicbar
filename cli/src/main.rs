@@ -2,6 +2,7 @@
 
 mod device;
 mod parse;
+mod wifi;
 mod zone;
 
 use std::io::Write;
@@ -55,10 +56,33 @@ enum Command {
         #[arg(long)]
         no_follow: bool,
     },
+    /// Wi-Fi: status, or `set`, `scan`, `forget`.
+    Wifi {
+        #[command(subcommand)]
+        action: Option<WifiAction>,
+    },
+    /// Guided setup: Wi-Fi and clock.
+    Setup,
     /// Restart the device (settings are saved first).
     Reboot,
     /// Restart the device into its USB boot mode, ready for `picotool load`.
     Bootsel,
+}
+
+#[derive(Subcommand)]
+enum WifiAction {
+    /// Use this network (saved on the device) and join it.
+    Set {
+        /// Network name.
+        ssid: String,
+        /// Passphrase; asked for (without echo) if not given. Empty for an open network.
+        #[arg(long)]
+        password: Option<String>,
+    },
+    /// List the networks the device can see (2.4 GHz only).
+    Scan,
+    /// Forget the network and turn Wi-Fi off.
+    Forget,
 }
 
 #[derive(Subcommand)]
@@ -80,6 +104,11 @@ fn main() -> Result<()> {
         Command::Time { action: Some(TimeAction::Sync { zone }) } => time_sync(zone.as_deref()),
         Command::Notify { text, color } => notify(&text, &color),
         Command::Logs { no_follow } => logs(!no_follow),
+        Command::Wifi { action: None } => wifi::status(),
+        Command::Wifi { action: Some(WifiAction::Set { ssid, password }) } => wifi::set(&ssid, password),
+        Command::Wifi { action: Some(WifiAction::Scan) } => wifi::scan(),
+        Command::Wifi { action: Some(WifiAction::Forget) } => wifi::forget(),
+        Command::Setup => wifi::setup(),
         Command::Reboot => simple(Request::Reboot, "restarting"),
         Command::Bootsel => simple(Request::Bootsel, "restarting into USB boot mode"),
     }

@@ -13,5 +13,7 @@ path = "src/main.rs"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
+heapless = "0.9"
 magicbar-protocol = { version = "0.1.0", path = "../protocol" }
 nusb = "0.2"
+rpassword = "7"

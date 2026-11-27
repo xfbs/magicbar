@@ -26,13 +26,13 @@ use log::info;
 use magicbar_core::app::Manager;
 use magicbar_core::apps::{alarm::Alarm, clock::Clock, life::Life, status::Status, timer::Timer};
 use magicbar_core::input::{Button, Buttons};
-use magicbar_core::persist::{Saver, Store, Stored, TIME_KEY, ZONE_KEY};
+use magicbar_core::net::{Credentials, Password, Ssid};
+use magicbar_core::persist::{Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY};
 use magicbar_core::zone::{TimeZone, ZoneText};
 
 use crate::config::After;
 use magicbar_core::sound::{Play, Player};
 use magicbar_core::Framebuffer;
-use panic_halt as _;
 use pico_graphics::PenRgb888;
 
 mod config;
@@ -65,6 +65,14 @@ fn play_note(unicorn: &mut GalacticUnicorn<'_>, play: Play) {
         c.trigger_attack();
     });
     unicorn.play_synth();
+}
+
+/// A panic: log it (the log survives the restart, see `logbuf`), then start over. A
+/// frozen board helps nobody, and `magicbar logs` shows the message afterwards.
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    log::error!("PANIC: {info}");
+    cortex_m::peripheral::SCB::sys_reset()
 }
 
 /// Flash this firmware uses: the first 2 MiB, which every Pico 2 W has.
@@ -154,6 +162,13 @@ async fn main(spawner: Spawner) {
     set_clock_from_build_time(&mut manager);
     let loaded = store.load(&mut manager, Instant::now().as_millis()).await;
     info!("settings loaded: {loaded:?}");
+    match store.get(WIFI_KEY).await {
+        Ok(Some(Stored::Wifi(creds))) if !creds.ssid.is_empty() => {
+            info!("wifi network: {:?}", creds.ssid.as_str());
+            let _ = wifi::COMMANDS.try_send(wifi::Command::Connect(creds));
+        }
+        _ => info!("no wifi network set (magicbar wifi set …)"),
+    }
     let mut saver = Saver::new(manager.snapshot());
     // A restart asked for over USB, and when to do it (after the response is out).
     let mut restart: Option<(After, u64)> = None;
@@ -184,19 +199,35 @@ async fn main(spawner: Spawner) {
         // A request from the CLI: answer it between frames.
         let mut save_time_now = false;
         if let Ok(request) = config::REQUESTS.try_receive() {
-            if !matches!(request, magicbar_protocol::Request::Log { .. }) {
-                info!("request {request:?}"); // not log reads: they'd log themselves forever
+            let is_secret = matches!(request, magicbar_protocol::Request::WifiSet { .. });
+            // Not log reads (they'd log themselves forever), and never a password.
+            if is_secret {
+                info!("request WifiSet (password not logged)");
+            } else if !matches!(request, magicbar_protocol::Request::Log { .. } | magicbar_protocol::Request::WifiScanResult(_)) {
+                info!("request {request:?}");
             }
             let (response, after) = config::handle(request, &mut manager, now_ms);
             config::RESPONSES.send(response).await;
             match after {
                 After::Nothing => {}
+                After::Wifi(creds) => {
+                    let forgotten = Credentials { ssid: Ssid::new(), password: Password::new() };
+                    if let Err(e) = store.save(WIFI_KEY, Stored::Wifi(creds.clone().unwrap_or(forgotten))).await {
+                        info!("saving the wifi network failed: {e:?}");
+                    }
+                    let command = match creds {
+                        Some(c) => wifi::Command::Connect(c),
+                        None => wifi::Command::Forget,
+                    };
+                    wifi::COMMANDS.send(command).await;
+                }
                 After::SaveTime => save_time_now = true,
-                After::Reboot | After::Bootsel => restart = Some((after, now_ms + 200)),
+                After::Reboot => restart = Some((After::Reboot, now_ms + 200)),
+                After::Bootsel => restart = Some((After::Bootsel, now_ms + 200)),
             }
         }
-        if let Some((kind, at)) = restart
-            && now_ms >= at
+        if let Some((kind, at)) = &restart
+            && now_ms >= *at
         {
             for (key, value) in saver.flush(&manager.snapshot()) {
                 let _ = store.save(key, Stored::Setting(value)).await;

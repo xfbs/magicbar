@@ -303,7 +303,20 @@ The device switches between summer and winter time by itself.
 
 ### 3. Network
 
-- [ ] Wi-Fi (`cyw43` on PIO1, DMA channel 3), reconnects
+Wi-Fi: `cyw43` + `cyw43-pio` 0.10 (built on embassy-rp 0.10, like the display
+driver) on PIO1, DMA channel 3. The chip's own firmware (~230 KiB) is built in.
+2.4 GHz networks only.
+
+- [ ] **3a Bring-up:** chip firmware, join a network given at build time (dev
+  only), DHCP, log the IP. Display, audio and USB keep working
+- [ ] **3b Credentials:** one network, stored in flash (unencrypted; the CLI can
+  set but never read the password). Wi-Fi manager with retry (1 s → 60 s, pure
+  logic in `core`). Protocol v4: `magicbar wifi`, `wifi set`, `wifi scan`,
+  `wifi forget`, `magicbar setup` (Wi-Fi + time)
+- [ ] **3c Network app:** shows Wi-Fi state, network, IP, signal; later the server
+  connection. Status is plain data in `core`, filled in by the firmware
+- [ ] **3d Network time:** SNTP (`pool.ntp.org`) once connected, as an interim
+  until the server provides time (plain NTP can be spoofed on the LAN)
 - [ ] Device key pair, `magicbar pair` over USB
 - [ ] `server/`: Noise listener, device registry by key, routing
 - [ ] Device ↔ server connection, time sync
@@ -355,3 +368,5 @@ The device switches between summer and winter time by itself.
 - CLI: `magicbar settings [app] [label] [value]` doubles as list/get/set
 - No `magicbar flash` for now: picotool does it
 - Time zones are POSIX TZ strings, taken from the system's zone files (protocol v2)
+- Wi-Fi: one network, set over USB only; status in a Network app (no indicator)
+- SNTP for time until the server exists

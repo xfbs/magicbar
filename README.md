@@ -16,6 +16,18 @@ cd firmware && cargo run --release    # build and flash the board over USB
 cargo run -p magicbar-cli -- info     # talk to the board (see below)
 ```
 
+### Wi-Fi (development)
+
+Until the CLI can set Wi-Fi credentials, a network can be given at build time:
+
+```sh
+cd firmware
+MAGICBAR_WIFI_SSID=MyNetwork MAGICBAR_WIFI_PASSWORD=secret cargo run --release
+```
+
+Without them, the board scans and logs the networks it can see (`magicbar logs`).
+2.4 GHz networks only. Third-party licences: see `THIRD_PARTY.md`.
+
 ## CLI
 
 ```sh

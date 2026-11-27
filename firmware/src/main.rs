@@ -15,7 +15,8 @@ use embassy_embedded_hal::adapter::BlockingAsync;
 use embassy_executor::Spawner;
 use embassy_rp::bind_interrupts;
 use embassy_rp::flash::{Blocking, Flash};
-use embassy_rp::peripherals::{PIO0, USB};
+use embassy_rp::dma;
+use embassy_rp::peripherals::{DMA_CH3, PIO0, PIO1, USB};
 use embassy_rp::pio::{self, Pio};
 use embassy_rp::usb::{self as rp_usb, Driver};
 use embassy_time::{Duration, Instant, Ticker};
@@ -37,11 +38,14 @@ use pico_graphics::PenRgb888;
 mod config;
 mod logbuf;
 mod usb;
+mod wifi;
 
 bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => rp_usb::InterruptHandler<USB>;
     PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
-    DMA_IRQ_0 => AudioInterruptHandler;
+    PIO1_IRQ_0 => pio::InterruptHandler<PIO1>;
+    // Shared: the audio driver and the Wi-Fi chip's DMA each handle only their own channel.
+    DMA_IRQ_0 => AudioInterruptHandler, dma::InterruptHandler<DMA_CH3>;
 });
 
 #[embassy_executor::task]
@@ -118,6 +122,21 @@ async fn main(spawner: Spawner) {
     // DMA channel or interrupt. The display keeps refreshing (DMA from RAM).
     let flash = Flash::<_, Blocking, FLASH_SIZE>::new_blocking(p.FLASH);
     let mut store = Store::new(BlockingAsync::new(flash), STORAGE);
+
+    spawner.spawn(
+        wifi::wifi_task(
+            spawner,
+            wifi::Peripherals {
+                pwr: p.PIN_23,
+                dio: p.PIN_24,
+                cs: p.PIN_25,
+                clk: p.PIN_29,
+                pio: p.PIO1,
+                dma: p.DMA_CH3,
+            },
+        )
+        .unwrap(),
+    );
 
     let pio = Pio::new(p.PIO0, Irqs);
     let mut unicorn = GalacticUnicorn::new(galactic_unicorn::peripherals!(p, pio), Irqs);

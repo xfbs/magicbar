@@ -31,6 +31,9 @@ embassy-embedded-hal = "0.6"
 magicbar-protocol = { version = "0.1.0", path = "../protocol" }
 embassy-sync = "0.8"
 heapless = "0.9"
+cyw43 = "0.7"
+cyw43-pio = "0.10"
+embassy-net = { version = "0.9", features = ["tcp", "udp", "dhcpv4", "dns", "proto-ipv4", "medium-ethernet", "dhcpv4-hostname"] }
 
 [profile.release]
 debug = 2

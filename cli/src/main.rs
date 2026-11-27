@@ -5,7 +5,9 @@
 
 mod config;
 mod device;
+#[cfg(feature = "flash")]
 mod elf;
+#[cfg(feature = "flash")]
 mod flash;
 mod parse;
 mod remote;
@@ -31,7 +33,7 @@ use crate::device::{Device, Target};
     version,
     about = "Set up and control magicbars",
     override_usage = "magicbar <DEVICE> <COMMAND>   (DEVICE: usb, usb:2, or a name)\n       magicbar devices\n       magicbar login NAME CODE\n       magicbar logout NAME",
-    after_help = "Device commands: info, settings, time, notify, logs, wifi, setup, server, login, logins, logout,\nflash, factory-reset, reboot, bootsel. See `magicbar usb --help`."
+    after_help = "Device commands: info, settings, time, notify, logs, wifi, setup, server, login, logins, logout,\nreboot, bootsel (and flash, factory-reset when built with them). See `magicbar usb --help`."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -140,8 +142,10 @@ enum Command {
         who: String,
     },
     /// Write the firmware built into this magicbar (board on USB; settings kept).
+    #[cfg(feature = "flash")]
     Flash,
     /// Erase everything the board has saved, its key too, so it starts as new.
+    #[cfg(feature = "flash")]
     FactoryReset {
         /// Don't ask first.
         #[arg(long)]
@@ -237,7 +241,9 @@ fn run(target: &Target, command: Command) -> Result<()> {
         Command::Login { name, label } => server::login(target, &name, label.as_deref()),
         Command::Logins => server::logins(target),
         Command::Logout { who } => server::logout_other(target, &who),
+        #[cfg(feature = "flash")]
         Command::Flash => flash::flash(target),
+        #[cfg(feature = "flash")]
         Command::FactoryReset { yes } => flash::factory_reset(target, yes),
         Command::Reboot => simple(target, Request::Reboot, "restarting"),
         Command::Bootsel => simple(target, Request::Bootsel, "restarting into USB boot mode"),
@@ -289,7 +295,7 @@ fn info(target: &Target) -> Result<()> {
     let Response::Info(info) = device.request(&Request::Info)? else {
         bail!("unexpected answer");
     };
-    println!("firmware  {}", info.firmware);
+    println!("firmware  {} ({})", info.firmware, info.commit);
     println!("protocol  {}", info.protocol);
     println!("uptime    {}", parse::duration(Duration::from_millis(info.uptime_ms)));
     println!("time      {}", parse::device_time(info.unix_ms, info.utc_offset_min));

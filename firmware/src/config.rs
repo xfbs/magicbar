@@ -68,6 +68,7 @@ pub fn handle<const N: usize>(
             Response::Info(Info {
                 protocol: VERSION,
                 firmware: Label::try_from(env!("CARGO_PKG_VERSION")).unwrap_or_default(),
+                commit: heapless::String::try_from(env!("MAGICBAR_COMMIT")).unwrap_or_default(),
                 uptime_ms: now_ms,
                 unix_ms: manager.clock().unix_ms(now_ms),
                 utc_offset_min: manager.clock().utc_offset_min(now_ms),

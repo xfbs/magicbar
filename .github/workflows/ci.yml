@@ -2,7 +2,8 @@
 #
 # - lint: formatting, clippy (warnings fail), docs (broken links fail), for the host
 #   workspace and the firmware
-# - test: the host tests (core, protocol, CLI, server, simulator), on Linux and macOS
+# - test: the host tests (core, protocol, CLI with flashing, server, simulator), on
+#   Linux and macOS
 # - firmware: builds for the board; flash/RAM use in the summary, the ELF as an
 #   artifact (`picotool load -x -t elf magicbar-firmware`)
 # - deny: licences, security advisories, crate sources
@@ -50,12 +51,12 @@ jobs:
           cargo fmt --all --check
           (cd firmware && cargo fmt --check)
       - name: Clippy (host)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Clippy (firmware)
         working-directory: firmware
         run: cargo clippy --release --locked -- -D warnings
       - name: Docs
-        run: cargo doc --workspace --no-deps --locked
+        run: cargo doc --workspace --no-deps --all-features --locked
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -68,12 +69,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          # The CLI's `flash` feature builds the firmware in.
+          targets: thumbv8m.main-none-eabihf
       - name: Libraries for the simulator's window
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libx11-dev libxkbcommon-dev libwayland-dev
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            firmware -> target
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --all-features --locked
 
   firmware:
     runs-on: ubuntu-latest

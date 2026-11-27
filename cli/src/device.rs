@@ -96,6 +96,7 @@ pub struct UsbBoard {
 
 impl UsbBoard {
     /// What USB says about it.
+    #[cfg(feature = "flash")]
     pub fn info(&self) -> &DeviceInfo {
         &self.info
     }

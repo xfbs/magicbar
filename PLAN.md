@@ -81,8 +81,10 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
   descriptors), or the user runs Zadig. The same descriptors are needed for
   WebUSB on Windows
 - [x] **The CLI flashes the board:** `magicbar usb flash` writes the firmware
-  built into the CLI (`build.rs` embeds `firmware/`'s release build; `just cli`),
-  so the two never drift apart: restart into boot mode through the reset
+  built into the CLI, so the two never drift apart. An opt-in feature (`flash`):
+  its `build.rs` runs `cargo build --release` in `firmware/` and embeds the
+  result; without it there's no `flash` command (CI and `just cli` always use it).
+  It works like this: restart into boot mode through the reset
   interface, then erase, write, check and restart over PICOBOOT, no picotool. No
   `flash FILE`: picotool does that. `magicbar usb factory-reset` erases the
   settings area, the board's key included

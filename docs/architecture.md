@@ -257,8 +257,11 @@ The board keeps its time zone as a POSIX TZ string, e.g. Berlin's
 the board switches between summer and winter time by itself.
 
 - **Where the zone comes from:** every system zone file ends with this string.
-  `magicbar usb time sync` takes it from this computer (or
-  `--zone Europe/London`), and the firmware build bakes in the build machine's
+  `magicbar usb time sync` (and `setup`) take it from this computer, or
+  `--zone Europe/London`
+- **A new board** shows a pulsing `--:--` until it's told the time: by network
+  time, `setup` or `time sync`. After that it keeps it, saved to flash every
+  minute, across restarts and reflashing
 - **Network time:** SNTP from `pool.ntp.org` once connected, then every 6 h
   (`SYSTEM › NTP`, on by default)
 - **`SYSTEM › UTC` on the board** sets a fixed offset, dropping the
@@ -266,7 +269,10 @@ the board switches between summer and winter time by itself.
 
 ## Versions
 
-`protocol::VERSION` (now 7) covers both the USB messages and the server link. The
+The firmware knows its version and the commit it was built from (`3f9c2e1`, or
+`3f9c2e1-dirty` with changes not committed); `magicbar usb info` shows both.
+
+`protocol::VERSION` (now 8) covers both the USB messages and the server link. The
 CLI checks it against the board's (`Info`), and the server checks it in every
 handshake. Firmware, CLI and server must have the same version: update them
 together. The history is in [`protocol/src/lib.rs`](../protocol/src/lib.rs).

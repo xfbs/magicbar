@@ -26,7 +26,7 @@ You need a Galactic Unicorn with a Pico 2 W, a USB cable, Rust (stable) and
 
 ```sh
 rustup target add thumbv8m.main-none-eabihf
-just cli                                  # builds the firmware, installs `magicbar` with it inside
+just cli                                  # installs `magicbar`, the firmware built in
 magicbar usb flash                        # writes that firmware to the board
 magicbar usb setup                        # Wi-Fi and clock, guided
 ```
@@ -35,6 +35,11 @@ A board already running this firmware restarts into its USB boot mode by itself
 when you flash it. The first time, hold **BOOTSEL** while plugging it in.
 Settings survive reflashing. (`cd firmware && cargo run --release` flashes with
 [`picotool`](https://github.com/raspberrypi/picotool) instead, for development.)
+
+Flashing is an optional feature of the CLI: `just cli` is `cargo install --path
+cli --features flash`, which builds the firmware into it. A plain `cargo install
+--path cli` doesn't need the firmware's toolchain, and has no `flash` or
+`factory-reset`.
 
 ## The `magicbar` command
 

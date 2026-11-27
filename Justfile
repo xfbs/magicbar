@@ -18,12 +18,12 @@ fmt-check:
   cd firmware && cargo fmt --check
 
 lint:
-  cargo clippy --workspace --all-targets --locked -- -D warnings
+  cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
   cd firmware && cargo clippy --release --locked -- -D warnings
-  RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+  RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
 
 test:
-  cargo test --workspace --locked
+  cargo test --workspace --all-features --locked
 
 firmware:
   cd firmware && cargo build --release --locked
@@ -36,6 +36,6 @@ deny:
   cargo deny check
   cargo deny --manifest-path firmware/Cargo.toml check
 
-# Build the firmware, then install the CLI with it built in (`magicbar usb flash`).
-cli: firmware
-  cargo install --path cli --locked
+# Install the CLI with the firmware built in (`magicbar usb flash`).
+cli:
+  cargo install --path cli --features flash --locked

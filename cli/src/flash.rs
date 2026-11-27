@@ -1,5 +1,6 @@
 //! `magicbar usb flash` (the firmware built into this CLI) and `magicbar usb
-//! factory-reset` (erase every setting, the board's key too).
+//! factory-reset` (erase every setting, the board's key too). Only with the `flash`
+//! feature, which builds the firmware in (see `build.rs`).
 //!
 //! Both restart the board into the RP2350's boot mode through picotool's reset
 //! interface (a fixed USB request, whatever firmware version is running), then talk
@@ -37,8 +38,13 @@ const CHUNK: usize = 16 * 1024;
 
 /// `magicbar usb flash`.
 pub fn flash(target: &Target) -> Result<()> {
-    let image = built_in()?;
-    println!("firmware built into this magicbar: {} KiB", image.bytes.len() / 1024);
+    let image = built_in();
+    println!(
+        "firmware {} ({}), {} KiB",
+        env!("CARGO_PKG_VERSION"),
+        env!("MAGICBAR_FIRMWARE_COMMIT"),
+        image.bytes.len() / 1024
+    );
     enter_boot_mode(target)?;
     pollster::block_on(async {
         let mut picoboot = boot_rom().await?;
@@ -67,8 +73,8 @@ pub fn flash(target: &Target) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })?;
     println!();
-    let board = wait_for_board(target)?;
-    println!("done: the board runs firmware {} (settings kept)", board.0);
+    let (version, commit, _) = wait_for_board(target)?;
+    println!("done: the board runs {version} ({commit}); settings kept");
     Ok(())
 }
 
@@ -107,7 +113,7 @@ pub fn factory_reset(target: &Target, yes: bool) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })?;
     println!();
-    let (_, new_key) = wait_for_board(target)?;
+    let (_, _, new_key) = wait_for_board(target)?;
     println!("done: the board starts as new, key {}", fingerprint(&new_key));
 
     // Names this CLI had for it now point at a key that's gone.
@@ -126,15 +132,10 @@ pub fn factory_reset(target: &Target, yes: bool) -> Result<()> {
     Ok(())
 }
 
-/// The image built into this CLI.
-fn built_in() -> Result<Image> {
-    let Some((base, bytes)) = FIRMWARE.split_first_chunk::<4>() else {
-        bail!(
-            "this magicbar was built without firmware. Build it with the firmware: \
-             `just cli` (or `cargo build --release` in firmware/ first)"
-        );
-    };
-    Ok(Image { base: u32::from_le_bytes(*base), bytes: bytes.to_vec() })
+/// The image built into this CLI (the `flash` feature always builds one in).
+fn built_in() -> Image {
+    let (base, bytes) = FIRMWARE.split_first_chunk::<4>().expect("build.rs embeds the firmware");
+    Image { base: u32::from_le_bytes(*base), bytes: bytes.to_vec() }
 }
 
 /// Get the board into boot mode: already there, or restart it through the reset
@@ -155,7 +156,9 @@ fn enter_boot_mode(target: &Target) -> Result<()> {
              while plugging it in"
         ),
         (1, None) => &boards[0],
-        (_, None) => bail!("{} boards plugged in: say which, usb:1 to usb:{}", boards.len(), boards.len()),
+        (_, None) => {
+            bail!("{} boards plugged in: say which, usb:1 to usb:{}", boards.len(), boards.len())
+        }
         (count, Some(i)) => {
             boards.get(i - 1).with_context(|| format!("no usb:{i}: {count} board(s) plugged in"))?
         }
@@ -166,7 +169,9 @@ fn enter_boot_mode(target: &Target) -> Result<()> {
         .interfaces()
         .find(|i| (i.class(), i.subclass(), i.protocol()) == RESET_INTERFACE)
         .map(|i| i.interface_number())
-        .context("the board's firmware has no reset interface: hold BOOTSEL while plugging it in")?;
+        .context(
+            "the board's firmware has no reset interface: hold BOOTSEL while plugging it in",
+        )?;
     let device = info.open().wait().context("opening the board")?;
     let interface = device.claim_interface(reset).wait().context("claiming the reset interface")?;
     let request = ControlOut {
@@ -224,15 +229,16 @@ async fn prepare(picoboot: &mut Picoboot) -> Result<&mut Connection> {
     Ok(conn)
 }
 
-/// Wait for the board to be back running magicbar; its firmware version and key.
-fn wait_for_board(target: &Target) -> Result<(String, [u8; 32])> {
+/// Wait for the board to be back running magicbar; its firmware version, commit and
+/// key.
+fn wait_for_board(target: &Target) -> Result<(String, String, [u8; 32])> {
     step("waiting for the board");
     let start = Instant::now();
     loop {
         if let Ok(mut device) = target.open()
             && let Ok(Response::Info(info)) = device.request(&Request::Info)
         {
-            return Ok((info.firmware.to_string(), info.device_key));
+            return Ok((info.firmware.to_string(), info.commit.to_string(), info.device_key));
         }
         if start.elapsed() > RESTART_TIMEOUT {
             bail!("the board didn't come back; `magicbar usb logs` may say why");

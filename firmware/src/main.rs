@@ -39,7 +39,7 @@ use magicbar_core::net::{Credentials, Password, Ssid, TrialCheck, WifiChange, Wi
 use magicbar_core::persist::{
     CODE_KEY, DEVICE_KEY, SERVER_KEY, Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY,
 };
-use magicbar_core::zone::{TimeZone, ZoneText};
+use magicbar_core::zone::ZoneText;
 
 use crate::config::After;
 use magicbar_core::Framebuffer;
@@ -111,29 +111,6 @@ const FLASH_SIZE: usize = 2 * 1024 * 1024;
 /// Where settings are kept: the last 64 KiB of that, left out of the program area in
 /// `memory.x`.
 const STORAGE: Range<u32> = (FLASH_SIZE - 64 * 1024) as u32..FLASH_SIZE as u32;
-
-/// When this firmware was built (ms since 1970), and the build machine's time zone:
-/// its TZ string (with daylight saving) if `build.rs` found one, and its offset then.
-const BUILD_UNIX_MS: &str = env!("MAGICBAR_BUILD_UNIX_MS");
-const BUILD_TZ: &str = env!("MAGICBAR_BUILD_TZ");
-const BUILD_UTC_OFFSET_MIN: &str = env!("MAGICBAR_BUILD_UTC_OFFSET_MIN");
-
-/// Start the clock at the build time, until the CLI or server can set it.
-///
-/// Runs slow by however long flashing took, and is wrong after every later reboot
-/// by however long the board has been unplugged.
-fn set_clock_from_build_time<const N: usize>(manager: &mut Manager<'_, N>) {
-    let Ok(unix_ms) = BUILD_UNIX_MS.parse::<i64>() else {
-        return;
-    };
-    let clock = manager.clock_mut();
-    clock.set(Instant::now().as_millis(), unix_ms);
-    match TimeZone::parse(BUILD_TZ) {
-        Ok(zone) => clock.set_zone(zone),
-        Err(_) => clock.set_utc_offset_min(BUILD_UTC_OFFSET_MIN.parse().unwrap_or(0)),
-    }
-    info!("clock set to build time, zone {:?}", clock.zone().text());
-}
 
 /// How long after answering a Wi-Fi change the board switches networks.
 const WIFI_SWITCH_DELAY_MS: u64 = 1000;
@@ -236,7 +213,6 @@ async fn main(spawner: Spawner) {
         [&mut clock, &mut alarm, &mut timer, &mut pomodoro, &mut status, &mut network, &mut life],
         Instant::now().as_millis(),
     );
-    set_clock_from_build_time(&mut manager);
     let loaded = store.load(&mut manager, Instant::now().as_millis()).await;
     info!("settings loaded: {loaded:?}");
     let mut trng = Trng::new(p.TRNG, Irqs, trng::Config::default());

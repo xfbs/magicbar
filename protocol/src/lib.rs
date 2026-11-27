@@ -26,7 +26,8 @@ pub mod link;
 /// - 5: `Info::device_key`
 /// - 6: server link (`ServerSet`, `ServerStatus`, `AddLogin`; [`link`])
 /// - 7: `WifiInfo::change` (a new network is tried before it's kept)
-pub const VERSION: u16 = 7;
+/// - 8: `Info::commit`
+pub const VERSION: u16 = 8;
 
 /// USB vendor ID the device uses (Raspberry Pi, as for pico-sdk devices).
 pub const USB_VID: u16 = 0x2e8a;
@@ -177,6 +178,9 @@ pub struct Info {
     pub protocol: u16,
     /// Firmware version, e.g. `0.1.0`.
     pub firmware: Label,
+    /// The commit it was built from: `3f9c2e1`, `3f9c2e1-dirty` (changes not
+    /// committed), or `unknown`.
+    pub commit: heapless::String<20>,
     /// Milliseconds since boot.
     pub uptime_ms: u64,
     /// The device's idea of the time, if it has one.
@@ -480,6 +484,7 @@ mod tests {
         round_trip(Response::Info(Info {
             protocol: VERSION,
             firmware: long(),
+            commit: heapless::String::try_from("x".repeat(20).as_str()).unwrap(),
             uptime_ms: u64::MAX,
             unix_ms: Some(i64::MIN),
             utc_offset_min: i32::MIN,

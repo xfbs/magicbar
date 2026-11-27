@@ -167,7 +167,7 @@ enum Mode {
 #[derive(Clone, Debug)]
 struct Switch {
     started_ms: u64,
-    /// The name comes in from the right (next app) or the left (previous).
+    /// The name comes in from the right (previous app, A) or the left (next, B).
     from_right: bool,
     /// The screen when the switch started, to swipe out.
     from: Framebuffer,
@@ -639,8 +639,9 @@ impl<'a, const N: usize> Manager<'a, N> {
                 self.apps[self.current].handle(event, &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi });
             }
             Mode::App => match (event.button, event.press) {
-                (Button::A, Press::Short) => self.switch_by(N - 1, false, now_ms),
-                (Button::B, Press::Short) => self.switch_by(1, true, now_ms),
+                // A: everything moves left; B: everything moves right.
+                (Button::A, Press::Short) => self.switch_by(N - 1, true, now_ms),
+                (Button::B, Press::Short) => self.switch_by(1, false, now_ms),
                 (Button::A | Button::B, _) => {}
                 (Button::D, Press::Long) => {
                     swallow();
@@ -754,7 +755,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                 match &self.switch {
                     Some(s) if now_ms.saturating_sub(s.started_ms) < NAME_MS => {
                         let offset = swipe_offset(now_ms.saturating_sub(s.started_ms));
-                        // Next: everything moves left. Previous: everything moves right.
+                        // Name from the right: everything moves left, and vice versa.
                         let dir = if s.from_right { -1 } else { 1 };
                         fb.blit(&s.from, dir * offset);
                         let name_dx = -dir * (WIDTH as i32 - offset);
@@ -893,9 +894,10 @@ mod tests {
         let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("YY", Rgb888::GREEN));
         let mut m = Manager::new([&mut x, &mut y], 0);
         screen(&mut m, 0); // all red
-        short(&mut m, Button::B, 100);
+        short(&mut m, Button::A, 100);
 
-        // Part way: red still on the left, gone from the right where the name comes in.
+        // A: everything moves left. Part way: red still on the left, gone from the
+        // right where the name comes in.
         let mid = screen(&mut m, 100 + SLIDE_MS / 4);
         assert_eq!(mid.pixel(0, 0), Rgb888::RED);
         assert_eq!(mid.pixel(WIDTH - 1, 0), Rgb888::BLACK);
@@ -907,11 +909,11 @@ mod tests {
     }
 
     #[test]
-    fn swipe_back_goes_the_other_way() {
+    fn b_swipes_the_other_way() {
         let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
         let mut m = Manager::new([&mut x, &mut y], 0);
         screen(&mut m, 0);
-        short(&mut m, Button::A, 100);
+        short(&mut m, Button::B, 100);
         let mid = screen(&mut m, 100 + SLIDE_MS / 4);
         assert_eq!(mid.pixel(0, 0), Rgb888::BLACK, "red moved right");
         assert_eq!(mid.pixel(WIDTH - 1, 0), Rgb888::RED);

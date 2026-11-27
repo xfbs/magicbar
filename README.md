@@ -1,6 +1,7 @@
 # magicbar
 
-Firmware for the Pimoroni Galactic Unicorn (the **Pico 2 W** / RP2350 version), in Rust with Embassy, plus a `magicbar`
+Firmware for the [Pimoroni Galactic Unicorn](https://shop.pimoroni.com/products/space-unicorns?variant=40842033561683)
+(the **Pico 2 W** / RP2350 version), in Rust with Embassy, plus a `magicbar`
 command and an optional server.
 
 The 53×11 LED matrix becomes a small desk display with built-in apps: **clock**,
@@ -132,5 +133,5 @@ the USB serial port (`screen /dev/cu.usbmodem* 115200`, quit with `Ctrl-A K`).
 
 ## Licence
 
-MIT. Third-party parts (the Wi-Fi chip's firmware, the display driver): see
-[`THIRD_PARTY.md`](THIRD_PARTY.md).
+MIT, see [`LICENSE.md`](LICENSE.md). Third-party parts (the Wi-Fi chip's firmware, the
+display driver): see [`THIRD_PARTY.md`](THIRD_PARTY.md).

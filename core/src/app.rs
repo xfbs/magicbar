@@ -217,6 +217,8 @@ enum Screen {
 
 /// How long the screen takes to crossfade to something else.
 pub const SCREEN_FADE_MS: u64 = 200;
+/// How long the display takes to fade out when going to sleep, or back in.
+pub const SLEEP_FADE_MS: u64 = 300;
 
 /// A notification waiting or showing.
 #[derive(Clone, Debug)]
@@ -366,8 +368,10 @@ pub struct Manager<'a, const N: usize> {
     /// Volume step, `0..=STEPS`.
     volume: u8,
     display_on: bool,
-    /// The level overlay, while it shows.
-    overlay: Option<(Level, u64)>,
+    /// When `display_on` last changed, to fade out or in (`None`: no fade).
+    display_changed_ms: Option<u64>,
+    /// The brightness / volume overlay.
+    overlay: levels::Overlay,
     last_pop_ms: Option<u64>,
     /// When the current ringing started, if something is ringing.
     ringing_since_ms: Option<u64>,
@@ -406,7 +410,8 @@ impl<'a, const N: usize> Manager<'a, N> {
             brightness: levels::STEPS / 2,
             volume: levels::STEPS / 2,
             display_on: true,
-            overlay: None,
+            display_changed_ms: None,
+            overlay: levels::Overlay::new(),
             last_pop_ms: None,
             ringing_since_ms: None,
             next_alarm_sound_ms: 0,
@@ -437,7 +442,7 @@ impl<'a, const N: usize> Manager<'a, N> {
         let _ = core::fmt::write(&mut text, format_args!("LOGIN? {name}  hold C: yes  D: no"));
         self.login_prompt =
             Some(LoginPrompt { id, marquee: Marquee::new(&text, LOGIN_COLOR), since_ms: now_ms });
-        self.display_on = true;
+        self.wake(now_ms);
         self.sound = Some(Sound::Chime);
     }
 
@@ -445,6 +450,16 @@ impl<'a, const N: usize> Manager<'a, N> {
     /// nobody answers just goes away (the server notices).
     pub fn take_login_answer(&mut self) -> Option<(u32, bool)> {
         self.login_answer.take()
+    }
+
+    /// Turn the display on, fading in, if it was off. Anything left of the level
+    /// overlay from before it went to sleep is gone.
+    fn wake(&mut self, now_ms: u64) {
+        if !self.display_on {
+            self.display_on = true;
+            self.display_changed_ms = Some(now_ms);
+            self.overlay.hide();
+        }
     }
 
     /// Whether a login question is showing.
@@ -638,12 +653,12 @@ impl<'a, const N: usize> Manager<'a, N> {
             .brightness
             .saturating_add_signed(delta)
             .clamp(levels::MIN_BRIGHTNESS, levels::STEPS);
-        self.overlay = Some((Level::Brightness, now_ms + levels::OVERLAY_MS));
+        self.overlay.show(Level::Brightness, self.brightness, now_ms);
     }
 
     fn step_volume(&mut self, delta: i8, now_ms: u64) {
         self.volume = self.volume.saturating_add_signed(delta).min(levels::STEPS);
-        self.overlay = Some((Level::Volume, now_ms + levels::OVERLAY_MS));
+        self.overlay.show(Level::Volume, self.volume, now_ms);
         let pop_due = self.last_pop_ms.is_none_or(|last| now_ms >= last + POP_EVERY_MS);
         if self.volume > 0 && pop_due {
             self.sound = Some(Sound::Pop);
@@ -710,7 +725,7 @@ impl<'a, const N: usize> Manager<'a, N> {
         // Display off: the first press only wakes it.
         if !self.display_on {
             if event.press == Press::Down {
-                self.display_on = true;
+                self.wake(now_ms);
                 self.last_input_ms = now_ms;
                 self.swallowed[index] = true;
             }
@@ -786,8 +801,9 @@ impl<'a, const N: usize> Manager<'a, N> {
                 return self.step_volume(-1, now_ms);
             }
             (Button::Sleep, Press::Short) => {
+                // Fades out, overlay and all.
                 self.display_on = false;
-                self.overlay = None;
+                self.display_changed_ms = Some(now_ms);
                 return;
             }
             (
@@ -885,17 +901,25 @@ impl<'a, const N: usize> Manager<'a, N> {
         self.last_render_ms = now_ms;
         self.draw(now_ms, buttons, fb);
         self.crossfade(now_ms, fb);
-        if !self.display_on {
-            let Ok(()) = fb.clear(Rgb888::BLACK);
-        } else if let Some((level, until)) = self.overlay {
-            if now_ms < until {
-                let value = match level {
-                    Level::Brightness => self.brightness,
-                    Level::Volume => self.volume,
-                };
-                levels::draw_overlay(level, value, fb);
-            } else {
-                self.overlay = None;
+        let (brightness, volume) = (self.brightness, self.volume);
+        let value = |level| match level {
+            Level::Brightness => brightness,
+            Level::Volume => volume,
+        };
+        self.overlay.render(now_ms, value, fb);
+        // Going to sleep or waking: fade the whole display out or in.
+        let fading = self.display_changed_ms.map(|since| now_ms.saturating_sub(since));
+        match fading {
+            Some(into) if into < SLEEP_FADE_MS => {
+                let t = effects::ease((into * 256 / SLEEP_FADE_MS) as u16);
+                let level = if self.display_on { t } else { 256 - t };
+                *fb = effects::mix_frames(&Framebuffer::new(), fb, level);
+            }
+            _ => {
+                self.display_changed_ms = None;
+                if !self.display_on {
+                    let Ok(()) = fb.clear(Rgb888::BLACK);
+                }
             }
         }
         self.last_frame.clone_from(fb);
@@ -917,11 +941,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                 self.fade = None;
             } else {
                 let t = effects::ease((elapsed * 256 / SCREEN_FADE_MS) as u16);
-                for y in 0..HEIGHT {
-                    for x in 0..WIDTH {
-                        fb.set(x, y, effects::mix(from.pixel(x, y), fb.pixel(x, y), t));
-                    }
-                }
+                *fb = effects::mix_frames(from, fb, t);
             }
         }
         self.shown.clone_from(fb);
@@ -945,6 +965,7 @@ impl<'a, const N: usize> Manager<'a, N> {
         }
 
         let ctx = Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server };
+        let mut alerted = false;
         for app in self.apps.iter_mut() {
             if let Some(alert) = app.tick(&ctx) {
                 let plays = if alert.repeat { SOUND_REPEATS } else { 1 };
@@ -957,15 +978,22 @@ impl<'a, const N: usize> Manager<'a, N> {
                     plays,
                     alert.passing,
                 );
-                self.display_on = true;
+                alerted = true;
             }
+        }
+        if alerted {
+            self.wake(now_ms);
         }
 
         let Ok(()) = fb.clear(Rgb888::BLACK);
         match self.ringing() {
             Some(r) => {
                 self.screen = Screen::Ringing;
-                self.display_on = true;
+                if !self.display_on {
+                    // At once, no fade: it has to wake you.
+                    self.display_on = true;
+                    self.display_changed_ms = None;
+                }
                 self.ringing_since_ms.get_or_insert(now_ms);
                 if now_ms >= self.next_alarm_sound_ms {
                     self.sound = Some(Sound::Alarm);
@@ -1685,12 +1713,37 @@ mod tests {
         let mut m = two_apps(&mut x, &mut y);
         m.notify("n", Rgb888::WHITE);
         m.handle(ev(Button::VolumeUp, Press::Down), 1000);
-        let over = screen(&mut m, 1000);
         // Column 40 is in the bar; the scrolling "n" only gets there after 3 s.
-        assert_ne!(over.pixel(40, 5), Rgb888::BLACK, "bar drawn over the notification");
+        let bar = |m: &mut Manager<'_, 2>, now| {
+            use embedded_graphics::pixelcolor::RgbColor;
+            let c = screen(m, now).pixel(40, 5);
+            c.r().max(c.g()).max(c.b())
+        };
+        let full = {
+            let mut fb = Framebuffer::new();
+            levels::draw_overlay(Level::Volume, m.volume, &mut fb);
+            let c = fb.pixel(40, 5);
+            use embedded_graphics::pixelcolor::RgbColor;
+            c.r().max(c.g()).max(c.b())
+        };
+        assert_eq!(bar(&mut m, 1000), 0, "fades in: nothing yet…");
+        let rising = bar(&mut m, 1000 + SCREEN_FADE_MS / 2);
+        assert!(rising > 0 && rising < full, "…part way: {rising}");
+        assert_eq!(
+            bar(&mut m, 1000 + SCREEN_FADE_MS),
+            full,
+            "…then the bar, over the notification"
+        );
         assert_eq!(m.notification_count(), 1, "notification still there underneath");
-        let after = screen(&mut m, 1000 + levels::OVERLAY_MS);
-        assert_eq!(after.pixel(40, 5), Rgb888::BLACK, "overlay gone, notification back");
+
+        // Pressing again keeps it up, without fading in again.
+        m.handle(ev(Button::VolumeDown, Press::Down), 1500);
+        assert!(bar(&mut m, 1500) > 0, "still up");
+
+        let until = 1500 + levels::OVERLAY_MS;
+        let falling = bar(&mut m, until - SCREEN_FADE_MS / 2);
+        assert!(falling > 0 && falling < full, "fades out: {falling}");
+        assert_eq!(bar(&mut m, until), 0, "overlay gone, notification back");
     }
 
     #[test]
@@ -1717,17 +1770,24 @@ mod tests {
     }
 
     #[test]
-    fn sleep_blanks_and_the_waking_press_does_nothing_else() {
+    fn sleep_fades_out_and_the_waking_press_does_nothing_else() {
+        use embedded_graphics::pixelcolor::RgbColor;
         let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN));
         let mut m = two_apps(&mut x, &mut y);
         short(&mut m, Button::Sleep, 0);
         assert!(!m.display_on());
-        assert_eq!(screen(&mut m, 0).lit_count(), 0);
+        assert_eq!(screen(&mut m, 0).pixel(0, 0), Rgb888::RED, "fades out from the app…");
+        let dimming = screen(&mut m, SLEEP_FADE_MS / 2).pixel(0, 0).r();
+        assert!(dimming > 0 && dimming < 255, "…through dimmer: {dimming}…");
+        assert_eq!(screen(&mut m, SLEEP_FADE_MS).lit_count(), 0, "…to dark");
 
         short(&mut m, Button::B, 1000);
         assert!(m.display_on());
         assert_eq!(m.current_name(), "X", "B only woke the display");
-        assert_eq!(screen(&mut m, 1000).pixel(0, 0), Rgb888::RED);
+        assert_eq!(screen(&mut m, 1000).lit_count(), 0, "fades in from dark…");
+        let brightening = screen(&mut m, 1000 + SLEEP_FADE_MS / 2).pixel(0, 0).r();
+        assert!(brightening > 0 && brightening < 255, "…through dimmer: {brightening}…");
+        assert_eq!(screen(&mut m, 1000 + SLEEP_FADE_MS).pixel(0, 0), Rgb888::RED, "…to the app");
 
         short(&mut m, Button::Sleep, 2000);
         short(&mut m, Button::Sleep, 3000);

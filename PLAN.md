@@ -148,14 +148,16 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
   pulse (50–100 %), Pomodoro's dot breathes, Life crossfades between generations
 - [ ] Smooth display changes, in this order (rule: any change of what's shown
   fades, slides, pulses or breathes; only the ringing alarm stays hard):
-  - [ ] Crossfade whenever the screen changes to something else (menu, editing,
+  - [x] Crossfade whenever the screen changes to something else (menu, editing,
     notifications, login question, app name → app, back to the clock)
-  - [ ] The brightness / volume overlay fades in and out
-  - [ ] Sleep and waking fade the display out and in
+  - [x] The brightness / volume overlay fades in and out
+  - [x] Sleep and waking fade the display out and in
   - [ ] Pulses instead of blinks: the clock's `--:--`, the field being edited in
     the menu, the Network app's server icon, its Wi-Fi bars, Status slots
   - [ ] The hold bar grows smoothly (its leading pixel lights gradually)
   - [ ] The Timer's and Pomodoro's bars shrink smoothly (the end pixel dims)
+  - [ ] Later: app switching slides up and down (instead of left and right), and
+    moving through the menu slides left and right (instead of crossfading)
 - [ ] System notifications (e.g. `NEW WIFI FAILED`) go away by themselves
   (scroll once, like Pomodoro's `BREAK`) instead of waiting for C
 - [ ] Alarm sound: a choice of a few in the alarm's settings

@@ -147,6 +147,17 @@ pub fn mix(from: Rgb888, to: Rgb888, t: u16) -> Rgb888 {
     Rgb888::new(f(from.r(), to.r()), f(from.g(), to.g()), f(from.b(), to.b()))
 }
 
+/// Two whole frames mixed, `t`/256 of the way from `from` to `to`: a crossfade.
+pub fn mix_frames(from: &Framebuffer, to: &Framebuffer, t: u16) -> Framebuffer {
+    let mut out = Framebuffer::new();
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            out.set(x, y, mix(from.pixel(x, y), to.pixel(x, y), t));
+        }
+    }
+    out
+}
+
 /// `color` at `level`/255 of its brightness.
 pub fn scaled(color: Rgb888, level: u8) -> Rgb888 {
     scale(color, level)

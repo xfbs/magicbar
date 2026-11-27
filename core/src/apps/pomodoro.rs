@@ -1,0 +1,476 @@
+//! Pomodoro: work, short break, work, … and a long break after every few rounds.
+//!
+//! ```text
+//!           ●●○○              top row: work sessions done this cycle
+//!        25:00                time left, coloured by phase
+//! ████████████████            bottom row: progress through the phase
+//! ```
+//!
+//! | Button | Tap                    | Hold                                   |
+//! | ------ | ---------------------- | -------------------------------------- |
+//! | C      | start / pause / resume | reset the cycle (back to work, 0 done) |
+//! | D      | skip to the next phase | (menu)                                 |
+//!
+//! At the end of a phase: one chime and a passing notification ("BREAK", "LONG
+//! BREAK", "FOCUS") that scrolls by once and needs no dismissing; a press clears it
+//! and still counts, so starting work after a break takes one press of C. With `AUTO` on `BREAK` (the default) breaks start by themselves but work
+//! waits for C, so a break never silently turns into work while you're away.
+//!
+//! Settings: `WORK`, `SHORT`, `LONG` (minutes), `ROUNDS` (work sessions before the
+//! long break), `AUTO` (`BREAK` / `ALL` / `OFF`).
+
+use embedded_graphics::prelude::*;
+
+use crate::app::{Alert, App, Ctx};
+use crate::apps::countdown;
+use crate::input::{Button, Event, Press};
+use crate::settings::{Kind, Setting, Settings, Text, Value};
+use crate::sound::Sound;
+use crate::{Framebuffer, Rgb888, WIDTH};
+
+const WORK_COLOR: Rgb888 = Rgb888::new(255, 60, 40); // tomato
+const SHORT_COLOR: Rgb888 = Rgb888::new(0, 200, 60);
+const LONG_COLOR: Rgb888 = Rgb888::new(40, 120, 255);
+const DOT_OFF: Rgb888 = Rgb888::new(40, 40, 40);
+
+/// The phases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Focus.
+    Work,
+    /// A short break between work sessions.
+    ShortBreak,
+    /// The long break after the last round.
+    LongBreak,
+}
+
+impl Phase {
+    fn color(self) -> Rgb888 {
+        match self {
+            Phase::Work => WORK_COLOR,
+            Phase::ShortBreak => SHORT_COLOR,
+            Phase::LongBreak => LONG_COLOR,
+        }
+    }
+
+    /// What the notification says when this phase begins.
+    fn announcement(self) -> &'static str {
+        match self {
+            Phase::Work => "FOCUS",
+            Phase::ShortBreak => "BREAK",
+            Phase::LongBreak => "LONG BREAK",
+        }
+    }
+}
+
+/// When to start the next phase without waiting for C.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Auto {
+    /// Breaks start by themselves; work waits for C.
+    Breaks,
+    /// Everything starts by itself.
+    All,
+    /// Nothing does.
+    Off,
+}
+
+const AUTO: [Auto; 3] = [Auto::Breaks, Auto::All, Auto::Off];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Run {
+    /// Waiting for C.
+    Idle,
+    Running { ends_ms: u64 },
+    Paused { left_ms: u64 },
+}
+
+/// The Pomodoro app.
+#[derive(Debug)]
+pub struct Pomodoro {
+    phase: Phase,
+    run: Run,
+    /// Work sessions finished in this cycle.
+    done: u8,
+    work_min: u8,
+    short_min: u8,
+    long_min: u8,
+    rounds: u8,
+    auto: Auto,
+}
+
+impl Default for Pomodoro {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Pomodoro {
+    /// 25 / 5 / 15 minutes, 4 rounds, breaks start by themselves.
+    pub fn new() -> Self {
+        Self {
+            phase: Phase::Work,
+            run: Run::Idle,
+            done: 0,
+            work_min: 25,
+            short_min: 5,
+            long_min: 15,
+            rounds: 4,
+            auto: Auto::Breaks,
+        }
+    }
+
+    fn duration_ms(&self, phase: Phase) -> u64 {
+        let min = match phase {
+            Phase::Work => self.work_min,
+            Phase::ShortBreak => self.short_min,
+            Phase::LongBreak => self.long_min,
+        };
+        u64::from(min) * 60_000
+    }
+
+    fn left_ms(&self, now_ms: u64) -> u64 {
+        match self.run {
+            Run::Idle => self.duration_ms(self.phase),
+            Run::Running { ends_ms } => ends_ms.saturating_sub(now_ms),
+            Run::Paused { left_ms } => left_ms,
+        }
+    }
+
+    /// Move to the next phase, counting a finished work session. Starts it if `start`.
+    fn advance(&mut self, now_ms: u64, start: bool) {
+        self.phase = match self.phase {
+            Phase::Work => {
+                self.done = self.done.saturating_add(1);
+                if self.done >= self.rounds { Phase::LongBreak } else { Phase::ShortBreak }
+            }
+            Phase::ShortBreak => Phase::Work,
+            Phase::LongBreak => {
+                self.done = 0;
+                Phase::Work
+            }
+        };
+        self.run = if start {
+            Run::Running { ends_ms: now_ms + self.duration_ms(self.phase) }
+        } else {
+            Run::Idle
+        };
+    }
+
+    /// Whether the phase just begun should start by itself.
+    fn auto_starts(&self, phase: Phase) -> bool {
+        match self.auto {
+            Auto::All => true,
+            Auto::Breaks => phase != Phase::Work,
+            Auto::Off => false,
+        }
+    }
+}
+
+const SETTINGS: &[Setting] = &[
+    Setting { label: "WORK", kind: minutes(90) },
+    Setting { label: "SHORT", kind: minutes(30) },
+    Setting { label: "LONG", kind: minutes(60) },
+    Setting {
+        label: "ROUNDS",
+        kind: Kind::Number { min: 1, max: 8, step: 1, format: format_plain },
+    },
+    Setting { label: "AUTO", kind: Kind::Choice(&["BREAK", "ALL", "OFF"]) },
+];
+
+const fn minutes(max: i32) -> Kind {
+    Kind::Number { min: 1, max, step: 1, format: format_minutes }
+}
+
+fn format_minutes(n: i32) -> Text {
+    let mut out = Text::new();
+    let _ = core::fmt::write(&mut out, format_args!("{n}M"));
+    out
+}
+
+fn format_plain(n: i32) -> Text {
+    let mut out = Text::new();
+    let _ = core::fmt::write(&mut out, format_args!("{n}"));
+    out
+}
+
+impl Settings for Pomodoro {
+    fn list(&self) -> &'static [Setting] {
+        SETTINGS
+    }
+
+    fn get(&self, index: usize) -> Value {
+        match index {
+            0 => Value::Number(self.work_min.into()),
+            1 => Value::Number(self.short_min.into()),
+            2 => Value::Number(self.long_min.into()),
+            3 => Value::Number(self.rounds.into()),
+            _ => Value::Choice(AUTO.iter().position(|&a| a == self.auto).unwrap_or(0)),
+        }
+    }
+
+    fn set(&mut self, index: usize, value: Value) {
+        match (index, value) {
+            (0, Value::Number(n)) => self.work_min = n.clamp(1, 90) as u8,
+            (1, Value::Number(n)) => self.short_min = n.clamp(1, 30) as u8,
+            (2, Value::Number(n)) => self.long_min = n.clamp(1, 60) as u8,
+            (3, Value::Number(n)) => self.rounds = n.clamp(1, 8) as u8,
+            (4, Value::Choice(i)) => self.auto = AUTO.get(i).copied().unwrap_or(Auto::Breaks),
+            _ => {}
+        }
+    }
+}
+
+impl App for Pomodoro {
+    fn name(&self) -> &str {
+        "POMODORO"
+    }
+
+    fn settings(&mut self) -> Option<&mut dyn Settings> {
+        Some(self)
+    }
+
+    fn holds_c(&self) -> bool {
+        true // reset the cycle
+    }
+
+    fn handle(&mut self, event: Event, ctx: &Ctx) {
+        let now = ctx.now_ms;
+        match (event.button, event.press, self.run) {
+            (Button::C, Press::Short, Run::Idle) => {
+                self.run = Run::Running { ends_ms: now + self.duration_ms(self.phase) };
+            }
+            (Button::C, Press::Short, Run::Running { ends_ms }) => {
+                self.run = Run::Paused { left_ms: ends_ms.saturating_sub(now) };
+            }
+            (Button::C, Press::Short, Run::Paused { left_ms }) => {
+                self.run = Run::Running { ends_ms: now + left_ms };
+            }
+            (Button::C, Press::Long, _) => {
+                (self.phase, self.run, self.done) = (Phase::Work, Run::Idle, 0);
+            }
+            // Skipping keeps going if it was going; a skipped phase counts as done.
+            (Button::D, Press::Short, run) => self.advance(now, run != Run::Idle),
+            _ => {}
+        }
+    }
+
+    fn tick(&mut self, ctx: &Ctx) -> Option<Alert> {
+        let Run::Running { ends_ms } = self.run else {
+            return None;
+        };
+        if ctx.now_ms < ends_ms {
+            return None;
+        }
+        let next = match self.phase {
+            Phase::Work if self.done + 1 >= self.rounds => Phase::LongBreak,
+            Phase::Work => Phase::ShortBreak,
+            _ => Phase::Work,
+        };
+        self.advance(ctx.now_ms, self.auto_starts(next));
+        Some(Alert {
+            text: self.phase.announcement(),
+            color: self.phase.color(),
+            sound: Some(Sound::Chime),
+            repeat: false,
+            // The app shows the phase anyway: nothing to acknowledge.
+            passing: true,
+        })
+    }
+
+    fn render(&mut self, ctx: &Ctx, fb: &mut Framebuffer) {
+        let now = ctx.now_ms;
+        let color = self.phase.color();
+        let left = self.left_ms(now);
+
+        let (digits, visible) = match self.run {
+            // Not started: dim, so it's clear nothing is counting.
+            Run::Idle => (countdown::dim(color), true),
+            Run::Paused { .. } => (color, now % 1000 < 600),
+            Run::Running { .. } => (color, true),
+        };
+        if visible {
+            countdown::draw_time(left, digits, fb);
+        }
+        if self.run != Run::Idle {
+            countdown::draw_bar(left, self.duration_ms(self.phase), countdown::dim(color), fb);
+        }
+
+        // Rounds along the top row: done ones lit, the current work session blinking.
+        let n = usize::from(self.rounds);
+        let x0 = (WIDTH - (2 * n - 1)) / 2;
+        for i in 0..n {
+            let lit = i < usize::from(self.done)
+                || (i == usize::from(self.done)
+                    && self.phase == Phase::Work
+                    && matches!(self.run, Run::Running { .. })
+                    && now % 1000 < 500);
+            let c = if lit { WORK_COLOR } else { DOT_OFF };
+            let Ok(()) = Pixel(Point::new((x0 + 2 * i) as i32, 0), c).draw(fb);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::fits;
+    use crate::time::WallClock;
+
+    static CLOCK: WallClock = WallClock::new();
+
+    fn ctx(now_ms: u64) -> Ctx<'static> {
+        Ctx::new(now_ms, &CLOCK)
+    }
+
+    fn tap(p: &mut Pomodoro, button: Button, now: u64) {
+        p.handle(Event { button, press: Press::Short }, &ctx(now));
+    }
+
+    /// Run the current phase to its end; returns the alert.
+    fn finish(p: &mut Pomodoro, now: &mut u64) -> Alert {
+        let Run::Running { ends_ms } = p.run else { panic!("not running: {:?}", p.run) };
+        *now = ends_ms;
+        p.tick(&ctx(*now)).expect("phase ended")
+    }
+
+    #[test]
+    fn settings_fit() {
+        for s in SETTINGS {
+            assert!(fits(s), "{}", s.label);
+        }
+    }
+
+    #[test]
+    fn a_full_cycle_with_default_auto() {
+        let mut p = Pomodoro::new();
+        let mut now = 0;
+        let mut phases = Vec::new();
+        tap(&mut p, Button::C, now); // start work
+        for _ in 0..8 {
+            let alert = finish(&mut p, &mut now);
+            phases.push(alert.text);
+            assert!(!alert.repeat, "a single chime");
+            if p.run == Run::Idle {
+                tap(&mut p, Button::C, now); // work waits for C
+            }
+        }
+        assert_eq!(
+            phases,
+            ["BREAK", "FOCUS", "BREAK", "FOCUS", "BREAK", "FOCUS", "LONG BREAK", "FOCUS"]
+        );
+        assert_eq!(p.done, 0, "a new cycle after the long break");
+    }
+
+    #[test]
+    fn breaks_start_by_themselves_work_waits() {
+        let mut p = Pomodoro::new();
+        let mut now = 0;
+        tap(&mut p, Button::C, now);
+        finish(&mut p, &mut now);
+        assert!(matches!(p.run, Run::Running { .. }), "the break started");
+        finish(&mut p, &mut now);
+        assert_eq!((p.phase, p.run), (Phase::Work, Run::Idle), "work waits");
+    }
+
+    #[test]
+    fn auto_all_and_off() {
+        let mut all = Pomodoro::new();
+        all.set(4, Value::Choice(1));
+        let mut now = 0;
+        tap(&mut all, Button::C, now);
+        finish(&mut all, &mut now);
+        finish(&mut all, &mut now);
+        assert!(matches!(all.run, Run::Running { .. }), "work started by itself");
+
+        let mut off = Pomodoro::new();
+        off.set(4, Value::Choice(2));
+        let mut now = 0;
+        tap(&mut off, Button::C, now);
+        finish(&mut off, &mut now);
+        assert_eq!((off.phase, off.run), (Phase::ShortBreak, Run::Idle), "the break waits too");
+    }
+
+    #[test]
+    fn pause_keeps_the_time() {
+        let mut p = Pomodoro::new();
+        tap(&mut p, Button::C, 0);
+        tap(&mut p, Button::C, 60_000); // pause, 24 min left
+        assert!(p.tick(&ctx(100 * 60_000)).is_none(), "paused never ends");
+        tap(&mut p, Button::C, 100 * 60_000);
+        assert_eq!(p.left_ms(100 * 60_000), 24 * 60_000);
+    }
+
+    #[test]
+    fn d_skips_and_hold_c_resets() {
+        let mut p = Pomodoro::new();
+        tap(&mut p, Button::C, 0);
+        tap(&mut p, Button::D, 1000); // skip work
+        assert_eq!((p.phase, p.done), (Phase::ShortBreak, 1));
+        assert!(matches!(p.run, Run::Running { .. }), "kept going");
+        p.handle(Event { button: Button::C, press: Press::Long }, &ctx(2000));
+        assert_eq!((p.phase, p.run, p.done), (Phase::Work, Run::Idle, 0));
+        tap(&mut p, Button::D, 3000); // skip while idle: stays idle
+        assert_eq!((p.phase, p.run), (Phase::ShortBreak, Run::Idle));
+    }
+
+    #[test]
+    fn fewer_rounds_reach_the_long_break_sooner() {
+        let mut p = Pomodoro::new();
+        p.set(3, Value::Number(2));
+        let mut now = 0;
+        tap(&mut p, Button::C, now);
+        assert_eq!(finish(&mut p, &mut now).text, "BREAK");
+        finish(&mut p, &mut now);
+        tap(&mut p, Button::C, now);
+        assert_eq!(finish(&mut p, &mut now).text, "LONG BREAK");
+    }
+
+    /// Through the manager: what pressing buttons on the board does.
+    #[test]
+    fn one_press_starts_work_after_a_break() {
+        use crate::app::Manager;
+        use crate::input::Buttons;
+
+        let mut p = Pomodoro::new();
+        p.set(0, Value::Number(1)); // WORK 1M
+        p.set(1, Value::Number(1)); // SHORT 1M
+        let mut life = crate::apps::life::Life::new(1);
+        let mut m = Manager::new([&mut p, &mut life], 0);
+        let frame = |m: &mut Manager<'_, 2>, now| {
+            let mut fb = Framebuffer::new();
+            m.render(now, &Buttons::new(), &mut fb);
+        };
+        let tap = |m: &mut Manager<'_, 2>, button, now| {
+            for press in [Press::Down, Press::Short, Press::Up] {
+                m.handle(Event { button, press }, now);
+            }
+        };
+
+        tap(&mut m, Button::C, 0); // start work
+        frame(&mut m, 60_000); // work over: "BREAK", the break starts by itself
+        assert_eq!(m.notification_count(), 1);
+        frame(&mut m, 65_000); // scrolled by
+        assert_eq!(m.notification_count(), 0, "a passing notification goes by itself");
+
+        frame(&mut m, 120_000); // break over: "FOCUS", work waits
+        assert_eq!(m.notification_count(), 1);
+        tap(&mut m, Button::C, 121_000); // one press: clears it *and* starts work
+        assert_eq!(m.notification_count(), 0);
+        drop(m);
+        assert_eq!(p.phase, Phase::Work);
+        assert!(matches!(p.run, Run::Running { .. }), "work started with that same press");
+    }
+
+    #[test]
+    fn screen() {
+        let mut p = Pomodoro::new();
+        p.done = 2;
+        tap(&mut p, Button::C, 0);
+        let mut fb = Framebuffer::new();
+        p.render(&ctx(5 * 60_000 + 100), &mut fb); // 20 min left, dot blinking on
+        println!("{}", fb.to_ascii());
+        let x0 = (WIDTH - 7) / 2;
+        let dots: Vec<bool> = (0..4).map(|i| fb.pixel(x0 + 2 * i, 0) == WORK_COLOR).collect();
+        assert_eq!(dots, [true, true, true, false], "2 done + the current one");
+    }
+}

@@ -5,18 +5,16 @@
 //! | C            | start             | pause   | resume | save                 |
 //! | D            | –                 | reset   | reset  | cancel               |
 //! | hold C       | edit the duration | –       | –      | –                    |
-//! | A / B        | (switch apps)     | (switch apps) | (switch apps) | −/+ 1 minute, hold to repeat |
+//! | A / B        | (switch apps)     | (switch apps) | (switch apps) | +/− 1 minute, hold to repeat |
 //!
 //! The remaining time shows as `MM:SS` with a bar along the bottom row that shrinks.
 
-use embedded_graphics::{prelude::*, primitives::Rectangle};
-
 use crate::app::{Alert, App, Ctx};
+use crate::apps::countdown;
 use crate::input::{Button, Event, Press};
 use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::sound::Sound;
-use crate::text;
-use crate::{Framebuffer, HEIGHT, Rgb888, WIDTH};
+use crate::{Framebuffer, Rgb888};
 
 /// Duration until changed.
 const DEFAULT_MIN: u32 = 5;
@@ -139,10 +137,10 @@ impl App for Timer {
             (State::Running { .. } | State::Paused { .. }, Button::D, Press::Short) => State::Stopped,
 
             (State::Editing { minutes }, Button::A, Press::Down | Press::Repeat) => State::Editing {
-                minutes: minutes.saturating_sub(1).max(1),
+                minutes: (minutes + 1).min(MAX_MIN),
             },
             (State::Editing { minutes }, Button::B, Press::Down | Press::Repeat) => State::Editing {
-                minutes: (minutes + 1).min(MAX_MIN),
+                minutes: minutes.saturating_sub(1).max(1),
             },
             // Saving takes a fresh tap of C: the rest of the hold that started editing
             // (its repeats and release) can't produce one, so it never saves early.
@@ -161,6 +159,8 @@ impl App for Timer {
             State::Running { ends_ms } if ctx.now_ms >= ends_ms => {
                 self.state = State::Stopped;
                 Some(Alert {
+                    repeat: true,
+                    passing: false,
                     text: "TIME UP",
                     color: COLOR,
                     sound: Some(Sound::Chime),
@@ -173,10 +173,6 @@ impl App for Timer {
     fn render(&mut self, ctx: &Ctx, fb: &mut Framebuffer) {
         let now = ctx.now_ms;
         let left_ms = self.left_ms(now);
-        // Round up: shows 05:00 at the start and 00:01 in the last second, never 00:00.
-        let secs = left_ms.div_ceil(1000) as u32;
-        let (mm, ss) = (text::two_digits(secs / 60), text::two_digits(secs % 60));
-
         let (color, visible) = match self.state {
             State::Editing { .. } => (EDIT_COLOR, true),
             // Paused: blink.
@@ -184,13 +180,10 @@ impl App for Timer {
             _ => (COLOR, true),
         };
         if visible {
-            let Ok(()) = text::draw_digit_groups(&[&mm, &ss], color, fb);
+            countdown::draw_time(left_ms, color, fb);
         }
-
         if matches!(self.state, State::Running { .. } | State::Paused { .. }) {
-            let width = (left_ms * WIDTH as u64).div_ceil(self.duration_ms().max(1)) as u32;
-            let bar = Rectangle::new(Point::new(0, HEIGHT as i32 - 1), Size::new(width, 1));
-            let Ok(()) = fb.fill_solid(&bar, BAR_COLOR);
+            countdown::draw_bar(left_ms, self.duration_ms(), BAR_COLOR, fb);
         }
     }
 }
@@ -256,11 +249,11 @@ mod tests {
         press(&mut t, Button::C, Press::Up, 200);
         assert!(t.captures_input());
 
-        press(&mut t, Button::B, Press::Down, 300);
+        press(&mut t, Button::A, Press::Down, 300);
         for _ in 0..3 {
-            press(&mut t, Button::B, Press::Repeat, 400);
+            press(&mut t, Button::A, Press::Repeat, 400);
         }
-        press(&mut t, Button::A, Press::Down, 500);
+        press(&mut t, Button::B, Press::Down, 500);
         short(&mut t, Button::C, 600);
         assert!(!t.captures_input());
         assert_eq!(t.minutes, 5 + 4 - 1);
@@ -270,7 +263,7 @@ mod tests {
     fn edit_cancel_keeps_the_old_duration() {
         let mut t = Timer::new();
         press(&mut t, Button::C, Press::Long, 0);
-        press(&mut t, Button::B, Press::Down, 100);
+        press(&mut t, Button::A, Press::Down, 100);
         short(&mut t, Button::D, 200);
         assert_eq!(t.minutes, DEFAULT_MIN);
         assert!(!t.captures_input());
@@ -281,13 +274,13 @@ mod tests {
         let mut t = Timer::new();
         press(&mut t, Button::C, Press::Long, 0);
         for _ in 0..20 {
-            press(&mut t, Button::A, Press::Repeat, 0);
+            press(&mut t, Button::B, Press::Repeat, 0);
         }
         short(&mut t, Button::C, 0);
         assert_eq!(t.minutes, 1);
         press(&mut t, Button::C, Press::Long, 0);
         for _ in 0..200 {
-            press(&mut t, Button::B, Press::Repeat, 0);
+            press(&mut t, Button::A, Press::Repeat, 0);
         }
         short(&mut t, Button::C, 0);
         assert_eq!(t.minutes, MAX_MIN);
@@ -303,6 +296,7 @@ mod tests {
 
     #[test]
     fn shows_time_left_and_bar() {
+        use crate::{HEIGHT, WIDTH};
         let mut t = Timer::new();
         short(&mut t, Button::C, 0);
         let mut fb = Framebuffer::new();

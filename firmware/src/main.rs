@@ -20,11 +20,13 @@ use embassy_rp::peripherals::{DMA_CH3, PIO0, PIO1, USB};
 use embassy_rp::pio::{self, Pio};
 use embassy_rp::usb::{self as rp_usb, Driver};
 use embassy_time::{Duration, Instant, Ticker};
-use galactic_unicorn::pico_synth::Waveform;
+use galactic_unicorn::pico_synth::{AdsrPhase, Waveform};
 use galactic_unicorn::{AudioInterruptHandler, GalacticUnicorn, HEIGHT, WIDTH};
 use log::info;
 use magicbar_core::app::Manager;
-use magicbar_core::apps::{alarm::Alarm, clock::Clock, life::Life, network::Network, status::Status, timer::Timer};
+use magicbar_core::apps::{
+    alarm::Alarm, clock::Clock, life::Life, network::Network, pomodoro::Pomodoro, status::Status, timer::Timer,
+};
 use magicbar_core::input::{Button, Buttons};
 use magicbar_core::net::{Credentials, Password, Ssid};
 use magicbar_core::persist::{Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY};
@@ -54,7 +56,23 @@ async fn usb_task(driver: Driver<'static, USB>) {
     usb::run(driver).await
 }
 
-/// Start a note on the synth. It fades out by itself: no release needed.
+/// Switch off voices that have faded out.
+///
+/// Notes fade to a sustain level of 0, but the synth's envelope moves in integer steps
+/// that stop a little above it (by the division's remainder): up to -61 dB for the
+/// chime's long second note. That would hum on forever as a faint high whine, so a
+/// voice that has reached its (zero) sustain is turned off.
+fn silence_finished_notes(unicorn: &mut GalacticUnicorn<'_>) {
+    unicorn.with_synth(|synth| {
+        for voice in synth.channels.iter_mut() {
+            if voice.adsr_phase == AdsrPhase::Sustain && voice.sustain == 0 {
+                voice.off();
+            }
+        }
+    });
+}
+
+/// Start a note on the synth. It fades out by itself (see `silence_finished_notes`).
 fn play_note(unicorn: &mut GalacticUnicorn<'_>, play: Play) {
     unicorn.synth_channel(play.voice, |c| {
         c.waveforms = Waveform::SINE;
@@ -156,11 +174,12 @@ async fn main(spawner: Spawner) {
     let mut clock = Clock::new();
     let mut alarm = Alarm::new();
     let mut timer = Timer::new();
+    let mut pomodoro = Pomodoro::new();
     let mut status = Status::new();
     let mut network = Network::new();
     // Not random, but it only seeds the screensaver.
     let mut life = Life::new(Instant::now().as_ticks() as u32);
-    let mut manager = Manager::new([&mut clock, &mut alarm, &mut timer, &mut status, &mut network, &mut life], Instant::now().as_millis());
+    let mut manager = Manager::new([&mut clock, &mut alarm, &mut timer, &mut pomodoro, &mut status, &mut network, &mut life], Instant::now().as_millis());
     set_clock_from_build_time(&mut manager);
     let loaded = store.load(&mut manager, Instant::now().as_millis()).await;
     info!("settings loaded: {loaded:?}");
@@ -206,6 +225,7 @@ async fn main(spawner: Spawner) {
             player.start(sound, now_ms);
         }
         player.poll(now_ms, |play| play_note(&mut unicorn, play));
+        silence_finished_notes(&mut unicorn);
 
         // A request from the CLI: answer it between frames.
         if let Ok(request) = config::REQUESTS.try_receive() {

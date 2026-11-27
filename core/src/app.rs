@@ -5,7 +5,9 @@
 //! 0. **Ringing** app (an alarm): it gets A–D and SLEEP, and the screen, whatever
 //!    app is current. BRIGHT± / VOL± still work. While it rings the alarm sound
 //!    repeats and the volume is at least a ramp from 30 % to full over a minute
-//! 1. **Notification** showing: C dismisses it, every other press is swallowed
+//! 1. **Notification** showing: C dismisses it, every other press is swallowed. A
+//!    *passing* one (e.g. Pomodoro's "BREAK") scrolls once and goes by itself, and a
+//!    press clears it and still reaches the app
 //! 2. **Menu** open: everything goes to the [menu](crate::menu)
 //! 3. **App view**: A / B switch apps, holding D opens the menu, and everything else
 //!    on A–D goes to the app: all of C (tap: its action, hold: its "strong" action)
@@ -124,8 +126,14 @@ pub struct Alert {
     pub text: &'static str,
     /// Its colour.
     pub color: Rgb888,
-    /// Played when it shows, and repeated until dismissed.
+    /// Played when it shows…
     pub sound: Option<Sound>,
+    /// …and repeated until dismissed (for a minute at most), or played just once.
+    pub repeat: bool,
+    /// Passing: scrolls across once and goes by itself, and doesn't use up button
+    /// presses (they clear it and still reach the app). For news that the app shows
+    /// anyway; something you mustn't miss waits to be dismissed instead.
+    pub passing: bool,
 }
 
 /// How long the app name stays up after switching.
@@ -167,7 +175,7 @@ enum Mode {
 #[derive(Clone, Debug)]
 struct Switch {
     started_ms: u64,
-    /// The name comes in from the right (previous app, A) or the left (next, B).
+    /// The name comes in from the right (next app, A) or the left (previous, B).
     from_right: bool,
     /// The screen when the switch started, to swipe out.
     from: Framebuffer,
@@ -186,6 +194,7 @@ fn swipe_offset(elapsed: u64) -> i32 {
 #[derive(Clone, Debug)]
 struct Notification {
     marquee: Marquee,
+    passing: bool,
     sound: Option<Sound>,
     sounds_left: u8,
     next_sound_ms: u64,
@@ -197,14 +206,17 @@ fn push_notification(
     text: &str,
     color: Rgb888,
     sound: Option<Sound>,
+    plays: u8,
+    passing: bool,
 ) {
     if queue.is_full() {
         queue.pop_front();
     }
     let _ = queue.push_back(Notification {
         marquee: Marquee::new(text, color),
+        passing,
         sound,
-        sounds_left: if sound.is_some() { SOUND_REPEATS } else { 0 },
+        sounds_left: if sound.is_some() { plays } else { 0 },
         next_sound_ms: 0,
     });
 }
@@ -540,12 +552,12 @@ impl<'a, const N: usize> Manager<'a, N> {
 
     /// Show a notification over everything until it is dismissed with C.
     pub fn notify(&mut self, text: &str, color: Rgb888) {
-        push_notification(&mut self.notifications, text, color, None);
+        push_notification(&mut self.notifications, text, color, None, 0, false);
     }
 
     /// Like [`notify`](Self::notify), with a sound that repeats until dismissed.
     pub fn notify_with_sound(&mut self, text: &str, color: Rgb888, sound: Sound) {
-        push_notification(&mut self.notifications, text, color, Some(sound));
+        push_notification(&mut self.notifications, text, color, Some(sound), SOUND_REPEATS, false);
     }
 
     /// A sound to play now, if any. Call every frame, after [`render`](Self::render).
@@ -612,7 +624,12 @@ impl<'a, const N: usize> Manager<'a, N> {
         // Use up the rest of this press, unless it just ended.
         let mut swallow = || self.swallowed[index] = event.press != Press::Up;
 
-        if !self.notifications.is_empty() {
+        if self.notifications.front().is_some_and(|n| n.passing) {
+            // A passing notification: any press clears it and goes on as usual.
+            if event.press == Press::Down {
+                self.notifications.pop_front();
+            }
+        } else if !self.notifications.is_empty() {
             // C stays live until its short press dismisses; other buttons are used up.
             if event == (Event { button: Button::C, press: Press::Short }) {
                 self.notifications.pop_front();
@@ -639,9 +656,9 @@ impl<'a, const N: usize> Manager<'a, N> {
                 self.apps[self.current].handle(event, &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi });
             }
             Mode::App => match (event.button, event.press) {
-                // A: everything moves left; B: everything moves right.
-                (Button::A, Press::Short) => self.switch_by(N - 1, true, now_ms),
-                (Button::B, Press::Short) => self.switch_by(1, false, now_ms),
+                // A: next app, everything moves left; B: previous, everything moves right.
+                (Button::A, Press::Short) => self.switch_by(1, true, now_ms),
+                (Button::B, Press::Short) => self.switch_by(N - 1, false, now_ms),
                 (Button::A | Button::B, _) => {}
                 (Button::D, Press::Long) => {
                     swallow();
@@ -701,7 +718,8 @@ impl<'a, const N: usize> Manager<'a, N> {
         let ctx = Ctx { now_ms, clock: &self.clock, wifi: &self.wifi };
         for app in self.apps.iter_mut() {
             if let Some(alert) = app.tick(&ctx) {
-                push_notification(&mut self.notifications, alert.text, alert.color, alert.sound);
+                let plays = if alert.repeat { SOUND_REPEATS } else { 1 };
+                push_notification(&mut self.notifications, alert.text, alert.color, alert.sound, plays, alert.passing);
                 self.display_on = true;
             }
         }
@@ -738,8 +756,13 @@ impl<'a, const N: usize> Manager<'a, N> {
                 n.sounds_left -= 1;
                 n.next_sound_ms = now_ms + SOUND_REPEAT_MS;
             }
-            let Ok(_) = n.marquee.render(now_ms, true, fb);
-            return;
+            let passing = n.passing;
+            let Ok(showing) = n.marquee.render(now_ms, !passing, fb);
+            if showing {
+                return;
+            }
+            // A passing notification has scrolled off: done, show what's underneath.
+            self.notifications.pop_front();
         }
 
         match self.mode {
@@ -890,6 +913,22 @@ mod tests {
     }
 
     #[test]
+    fn a_goes_to_the_next_app_b_to_the_previous() {
+        let (mut x, mut y, mut z) = (Rec::new("X", Rgb888::RED), Rec::new("Y", Rgb888::GREEN), Rec::new("Z", Rgb888::BLUE));
+        let mut m = Manager::new([&mut x, &mut y, &mut z], 0);
+        for press in [Press::Down, Press::Short, Press::Up] {
+            m.handle(ev(Button::A, press), 0);
+        }
+        assert_eq!(m.current_name(), "Y", "A: next");
+        for _ in 0..2 {
+            for press in [Press::Down, Press::Short, Press::Up] {
+                m.handle(ev(Button::B, press), 0);
+            }
+        }
+        assert_eq!(m.current_name(), "Z", "B twice: previous, wrapping round");
+    }
+
+    #[test]
     fn swipe_moves_the_old_screen_out_and_the_name_in() {
         let (mut x, mut y) = (Rec::new("X", Rgb888::RED), Rec::new("YY", Rgb888::GREEN));
         let mut m = Manager::new([&mut x, &mut y], 0);
@@ -1033,7 +1072,7 @@ mod tests {
             match self.alert_at {
                 Some(at) if ctx.now_ms >= at => {
                     self.alert_at = None;
-                    Some(Alert { text: "ALERT", color: Rgb888::WHITE, sound: Some(Sound::Chime) })
+                    Some(Alert { text: "ALERT", color: Rgb888::WHITE, sound: Some(Sound::Chime), repeat: true, passing: false })
                 }
                 _ => None,
             }
@@ -1106,8 +1145,8 @@ mod tests {
         for press in [Press::Down, Press::Short, Press::Up] {
             m.handle(ev(Button::C, press), 1000);
         }
-        // B, B → SYSTEM; C opens it; C edits TIME; B → 01 h; C, C saves.
-        let presses = [Button::B, Button::B, Button::C, Button::C, Button::B, Button::C, Button::C];
+        // A, A → SYSTEM; C opens it; C edits TIME; A → 01 h; C, C saves.
+        let presses = [Button::A, Button::A, Button::C, Button::C, Button::A, Button::C, Button::C];
         for button in presses {
             for press in [Press::Down, Press::Short, Press::Up] {
                 m.handle(ev(button, press), 2000);

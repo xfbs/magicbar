@@ -76,7 +76,8 @@ trait App {
 | ------------- | -------------------------- | ------------------------------------------------ |
 | Clock         | time, time zone            | first app                                        |
 | Alarm         | clock, speaker (synth)     | set on device or CLI; snooze/dismiss on buttons  |
-| Timer         | –                          | countdown / Pomodoro, progress bar               |
+| Timer         | –                          | countdown, progress bar                          |
+| Pomodoro      | –                          | work / break cycles, single chime per phase ✅    |
 | Notifications | server                     | overlay; queue, history?                         |
 | Calendar      | event source               | next event + countdown; see open questions       |
 | Status        | server                     | coloured slots: CI, deploys, … (original idea)   |
@@ -91,8 +92,8 @@ A–D mean the same everywhere:
 
 | Button | Meaning               |
 | ------ | --------------------- |
-| A      | previous / left / −   |
-| B      | next / right / +      |
+| A      | next / up / +         |
+| B      | previous / down / −   |
 | C      | OK / do it            |
 | D      | back / cancel         |
 
@@ -382,3 +383,5 @@ driver) on PIO1, DMA channel 3. The chip's own firmware (~230 KiB) is built in.
 - Time zones are POSIX TZ strings, taken from the system's zone files (protocol v2)
 - Wi-Fi: one network, set over USB only; status in a Network app (no indicator)
 - SNTP for time, kept as an option (`SYSTEM › NTP`) next to the server
+- A = next / + everywhere (apps, menu list, values), B = previous / −. A is the
+  top button. A swipes left, B right

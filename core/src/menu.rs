@@ -1,10 +1,10 @@
 //! The settings menu: browse and edit the current app's settings, then `SYSTEM`.
 //!
 //! ```text
-//! browse:  A / B  previous / next (hold to scroll)
+//! browse:  A / B  next / previous (hold to scroll)
 //!          C      toggle flips; anything else opens the editor; SYSTEM › opens it
 //!          D      back (from SYSTEM), or close the menu
-//! edit:    A / B  change the value (hold to repeat)
+//! edit:    A / B  up / down: change the value (hold to repeat)
 //!          C      next field, or save after the last one
 //!          D      cancel
 //! ```
@@ -228,8 +228,8 @@ impl Menu {
             };
             let kind = settings.list()[i].kind;
             match press {
-                (Button::A, Press::Down | Press::Repeat) => edit.value.adjust(&kind, edit.field, -1),
-                (Button::B, Press::Down | Press::Repeat) => edit.value.adjust(&kind, edit.field, 1),
+                (Button::A, Press::Down | Press::Repeat) => edit.value.adjust(&kind, edit.field, 1),
+                (Button::B, Press::Down | Press::Repeat) => edit.value.adjust(&kind, edit.field, -1),
                 (Button::C, Press::Short) if edit.field + 1 < edit.value.fields() => edit.field += 1,
                 (Button::C, Press::Short) => {
                     settings.set(i, edit.value);
@@ -242,8 +242,8 @@ impl Menu {
         }
 
         match press {
-            (Button::A, Press::Down | Press::Repeat) => self.cursor = (self.cursor + n - 1) % n,
-            (Button::B, Press::Down | Press::Repeat) => self.cursor = (self.cursor + 1) % n,
+            (Button::A, Press::Down | Press::Repeat) => self.cursor = (self.cursor + 1) % n,
+            (Button::B, Press::Down | Press::Repeat) => self.cursor = (self.cursor + n - 1) % n,
             (Button::C, Press::Short) => match src.target(item) {
                 None => {
                     self.page = Page::System;
@@ -396,16 +396,16 @@ mod tests {
         short(&mut menu, Button::C, &mut src); // SECS: flip
         assert!(!menu.is_editing());
 
-        short(&mut menu, Button::B, &mut src); // → MODE
+        short(&mut menu, Button::A, &mut src); // → MODE
         short(&mut menu, Button::C, &mut src); // edit
         assert!(menu.is_editing());
-        short(&mut menu, Button::B, &mut src);
-        short(&mut menu, Button::B, &mut src);
+        short(&mut menu, Button::A, &mut src);
+        short(&mut menu, Button::A, &mut src);
         short(&mut menu, Button::C, &mut src); // save
         assert!(!menu.is_editing());
 
         short(&mut menu, Button::C, &mut src); // edit again…
-        short(&mut menu, Button::B, &mut src);
+        short(&mut menu, Button::A, &mut src);
         short(&mut menu, Button::D, &mut src); // …and cancel
         drop(src);
         assert!(fake.on);
@@ -436,10 +436,10 @@ mod tests {
         short(&mut menu, Button::C, &mut src); // SYSTEM
         short(&mut menu, Button::C, &mut src); // edit TIME (starts at 00:00, unset)
         for _ in 0..7 {
-            short(&mut menu, Button::B, &mut src); // hours → 07
+            short(&mut menu, Button::A, &mut src); // hours → 07
         }
         short(&mut menu, Button::C, &mut src); // → minutes
-        short(&mut menu, Button::A, &mut src); // 00 → 59 (wraps)
+        short(&mut menu, Button::B, &mut src); // 00 → 59 (wraps)
         short(&mut menu, Button::C, &mut src); // save
         drop(src);
         let t = clock.local(5000).expect("clock is set now");
@@ -456,9 +456,9 @@ mod tests {
         let mut src = Sources { app: None, system: &mut system };
         let mut menu = Menu::new();
         short(&mut menu, Button::C, &mut src); // SYSTEM
-        short(&mut menu, Button::B, &mut src); // → DATE
+        short(&mut menu, Button::A, &mut src); // → DATE
         short(&mut menu, Button::C, &mut src); // edit: day
-        short(&mut menu, Button::B, &mut src); // 11
+        short(&mut menu, Button::A, &mut src); // 11
         short(&mut menu, Button::C, &mut src); // month
         short(&mut menu, Button::C, &mut src); // year
         short(&mut menu, Button::C, &mut src); // save
@@ -479,10 +479,10 @@ mod tests {
         assert!(fb.lit_count() > 0);
 
         let mut menu = Menu::new();
-        short(&mut menu, Button::B, &mut src);
-        short(&mut menu, Button::B, &mut src); // SYSTEM
+        short(&mut menu, Button::A, &mut src);
+        short(&mut menu, Button::A, &mut src); // SYSTEM
         short(&mut menu, Button::C, &mut src);
-        short(&mut menu, Button::B, &mut src); // DATE
+        short(&mut menu, Button::A, &mut src); // DATE
         short(&mut menu, Button::C, &mut src); // edit
         let mut fb = Framebuffer::new();
         menu.render(0, &mut src, &mut fb);

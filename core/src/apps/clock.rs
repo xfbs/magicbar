@@ -1,10 +1,12 @@
 //! Clock: the time as `HH:MM:SS` (or `HH:MM`). C shows the date for a few seconds.
 //!
-//! Until the time is set, shows blinking dashes.
+//! Digits fade out as they change (an [`Afterglow`]), and so do the time and the date
+//! as they swap. Until the time is set, shows blinking dashes.
 //!
 //! Settings: `SECS` (show seconds), `24H` (off: 12-hour, no AM/PM).
 
 use crate::app::{App, Ctx};
+use crate::effects::Afterglow;
 use crate::input::{Button, Event, Press};
 use crate::settings::{Kind, Setting, Settings, Value};
 use crate::text::{self, SMALL_FONT};
@@ -25,6 +27,7 @@ pub struct Clock {
     date_until_ms: u64,
     seconds: bool,
     hour24: bool,
+    glow: Afterglow,
 }
 
 impl Default for Clock {
@@ -36,7 +39,7 @@ impl Default for Clock {
 impl Clock {
     /// A 24-hour clock with seconds.
     pub fn new() -> Self {
-        Self { date_until_ms: 0, seconds: true, hour24: true }
+        Self { date_until_ms: 0, seconds: true, hour24: true, glow: Afterglow::new() }
     }
 }
 
@@ -73,6 +76,7 @@ impl App for Clock {
 
     fn shown(&mut self, _ctx: &Ctx) {
         self.date_until_ms = 0;
+        self.glow.reset();
     }
 
     fn handle(&mut self, event: Event, ctx: &Ctx) {
@@ -83,7 +87,8 @@ impl App for Clock {
 
     fn render(&mut self, ctx: &Ctx, fb: &mut Framebuffer) {
         let Some(t) = ctx.local_time() else {
-            // Not set: blink, like a microwave after a power cut.
+            // Not set: blink, like a microwave after a power cut (a hard blink: no glow).
+            self.glow.reset();
             if ctx.now_ms % 1000 < 500 {
                 let groups: &[&str] =
                     if self.seconds { &["--", "--", "--"] } else { &["--", "--"] };
@@ -110,6 +115,7 @@ impl App for Clock {
             let groups: &[&str] = if self.seconds { &[&h, &m, &s] } else { &[&h, &m] };
             let Ok(()) = text::draw_digit_groups(groups, COLOR, fb);
         }
+        self.glow.apply(ctx.now_ms, fb);
     }
 }
 
@@ -157,6 +163,28 @@ mod tests {
     }
 
     #[test]
+    fn changing_digits_fade_out() {
+        use crate::effects::GLOW_MS;
+        let wall = set_clock(); // 22:13:20, then :21 at 1000 ms
+        let mut clock = Clock::new();
+        for t in (0..1000).step_by(16) {
+            draw(&mut clock, &wall, t);
+        }
+        let changed = draw(&mut clock, &wall, 1000);
+        let fresh = draw(&mut Clock::new(), &wall, 1000);
+        println!("{}", changed.to_ascii());
+        assert!(changed.lit_count() > fresh.lit_count(), "the old 0 still glows");
+
+        let mut t = 1000;
+        let mut settled = changed;
+        while t < 1000 + GLOW_MS {
+            t += 16;
+            settled = draw(&mut clock, &wall, t);
+        }
+        assert_eq!(settled, draw(&mut Clock::new(), &wall, t), "and is gone after the fade");
+    }
+
+    #[test]
     fn blinks_when_not_set() {
         let wall = WallClock::new();
         let mut clock = Clock::new();
@@ -166,14 +194,15 @@ mod tests {
 
     #[test]
     fn settings_change_the_display() {
+        // A second apart, so nothing from the frame before is still fading.
         let wall = set_clock(); // 22:13:20
         let mut clock = Clock::new();
         let full = draw(&mut clock, &wall, 0);
         clock.set(0, Value::Toggle(false));
-        let no_secs = draw(&mut clock, &wall, 0);
+        let no_secs = draw(&mut clock, &wall, 1000);
         assert!(no_secs.lit_count() < full.lit_count());
         clock.set(1, Value::Toggle(false));
-        let twelve = draw(&mut clock, &wall, 0);
+        let twelve = draw(&mut clock, &wall, 2000);
         println!("{}", twelve.to_ascii());
         assert_ne!(twelve, no_secs, "22 → 10");
         for s in SETTINGS {

@@ -21,6 +21,7 @@
 
 pub mod app;
 pub mod apps;
+pub mod effects;
 mod framebuffer;
 pub mod identity;
 pub mod input;

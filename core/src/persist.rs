@@ -19,6 +19,7 @@ use sequential_storage::cache::{Cache, Uncached};
 use sequential_storage::map::{MapConfig, MapStorage, SerializationError, Value as StoredValue};
 
 use crate::app::Manager;
+use crate::identity::SecretKey;
 use crate::net::{Credentials, Password, Ssid};
 use crate::settings::Value;
 use crate::zone::{TimeZone, ZoneText};
@@ -56,6 +57,8 @@ pub const fn key(scope: &str, name: &str) -> Key {
 pub const TIME_KEY: Key = key("SYS", "UNIX_MS");
 /// Where the time zone is kept, as its TZ string.
 pub const ZONE_KEY: Key = key("SYS", "ZONE");
+/// Where the device's secret key is kept (made once, on first boot).
+pub const DEVICE_KEY: Key = key("SYS", "DEVICE_KEY");
 /// Where the Wi-Fi network is kept. An empty name means "forgotten".
 pub const WIFI_KEY: Key = key("SYS", "WIFI");
 /// Where a fixed UTC offset was kept before time zones had daylight saving. Only
@@ -73,6 +76,8 @@ pub enum Stored {
     Zone(ZoneText),
     /// The Wi-Fi network (unencrypted: anyone with the board can read the flash).
     Wifi(Credentials),
+    /// The device's secret key (unencrypted, like the Wi-Fi password).
+    SecretKey(SecretKey),
 }
 
 // Tags for the stored bytes. Never reuse a number: old flash contents would be misread.
@@ -84,6 +89,7 @@ const TAG_DATE: u8 = 4;
 const TAG_UNIX_MS: u8 = 16;
 const TAG_ZONE: u8 = 17;
 const TAG_WIFI: u8 = 18;
+const TAG_SECRET_KEY: u8 = 19;
 
 impl<'a> StoredValue<'a> for Stored {
     fn serialize_into(&self, buffer: &mut [u8]) -> Result<usize, SerializationError> {
@@ -93,6 +99,10 @@ impl<'a> StoredValue<'a> for Stored {
             Stored::Zone(text) => {
                 put(&[TAG_ZONE, text.len() as u8])?;
                 put(text.as_bytes())?;
+            }
+            Stored::SecretKey(k) => {
+                put(&[TAG_SECRET_KEY])?;
+                put(k)?;
             }
             Stored::Wifi(c) => {
                 put(&[TAG_WIFI, c.ssid.len() as u8])?;
@@ -146,6 +156,10 @@ impl<'a> StoredValue<'a> for Stored {
                 let len = usize::from(take(1)?[0]);
                 let text = core::str::from_utf8(&rest[1..].get(..len).ok_or(BAD)?).map_err(|_| BAD)?;
                 (Stored::Zone(ZoneText::try_from(text).map_err(|_| BAD)?), 2 + len)
+            }
+            TAG_SECRET_KEY => {
+                let key: SecretKey = take(32)?.try_into().map_err(|_| BAD)?;
+                (Stored::SecretKey(key), 33)
             }
             TAG_WIFI => {
                 let ssid_len = usize::from(take(1)?[0]);
@@ -447,6 +461,7 @@ pub(crate) mod tests {
                 password: Password::try_from("y".repeat(64).as_str()).unwrap(),
             }),
             Stored::Wifi(Credentials { ssid: Ssid::new(), password: Password::new() }),
+            Stored::SecretKey([0xa5; 32]),
         ];
         for v in values {
             let mut buf = [0u8; 128];

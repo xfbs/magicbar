@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use magicbar_protocol::{Error, Network, Password, Request, Response, Ssid, WifiInfo, WifiState};
 
-use crate::device::Device;
+use crate::device::{Device, Target};
 
 /// How long `wifi set` waits for a connection before giving up waiting.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -14,8 +14,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `magicbar wifi`: how it's doing.
-pub fn status() -> Result<()> {
-    let mut device = Device::open()?;
+pub fn status(target: &Target) -> Result<()> {
+    let mut device = target.open()?;
     let info = fetch_status(&mut device)?;
     println!("{}", describe(&info));
     Ok(())
@@ -33,7 +33,7 @@ pub fn describe(info: &WifiInfo) -> String {
     let ssid = &info.ssid;
     match &info.state {
         WifiState::Starting => "starting".into(),
-        WifiState::Off => "off (no network set: magicbar wifi set NAME)".into(),
+        WifiState::Off => "off (no network set: magicbar <device> wifi set NAME)".into(),
         WifiState::Connecting(n) if *n > 1 => format!("joining {ssid} (attempt {n})"),
         WifiState::Connecting(_) => format!("joining {ssid}"),
         WifiState::Joined => format!("joined {ssid}, waiting for an address"),
@@ -59,8 +59,8 @@ fn quality(rssi: i16) -> &'static str {
 }
 
 /// `magicbar wifi set NAME [--password P]`: save it, join it, report how it went.
-pub fn set(ssid: &str, password: Option<String>) -> Result<()> {
-    let mut device = Device::open()?;
+pub fn set(target: &Target, ssid: &str, password: Option<String>) -> Result<()> {
+    let mut device = target.open()?;
     let password = match password {
         Some(p) => p,
         None => rpassword::prompt_password(format!("password for {ssid} (empty for an open network): "))?,
@@ -94,10 +94,10 @@ fn connect(device: &mut Device, ssid: &str, password: &str) -> Result<()> {
         match info.state {
             WifiState::Connected if info.ip.is_some() => return Ok(()),
             WifiState::Retrying(why) if why.contains("password") => {
-                bail!("the password seems wrong; the device keeps retrying. Run `magicbar wifi set {ssid}` again to fix it")
+                bail!("the password seems wrong; the device keeps retrying. Run `magicbar <device> wifi set {ssid}` again to fix it")
             }
             _ if start.elapsed() > CONNECT_TIMEOUT => {
-                bail!("not connected after {} s; the device keeps trying (`magicbar wifi` shows how it's doing)", CONNECT_TIMEOUT.as_secs())
+                bail!("not connected after {} s; the device keeps trying (`magicbar <device> wifi` shows how it's doing)", CONNECT_TIMEOUT.as_secs())
             }
             _ => {}
         }
@@ -105,8 +105,8 @@ fn connect(device: &mut Device, ssid: &str, password: &str) -> Result<()> {
 }
 
 /// `magicbar wifi forget`.
-pub fn forget() -> Result<()> {
-    let mut device = Device::open()?;
+pub fn forget(target: &Target) -> Result<()> {
+    let mut device = target.open()?;
     match device.request(&Request::WifiForget)? {
         Response::Done => println!("forgotten; wifi is off"),
         other => bail!("unexpected answer: {other:?}"),
@@ -115,8 +115,8 @@ pub fn forget() -> Result<()> {
 }
 
 /// `magicbar wifi scan`.
-pub fn scan() -> Result<()> {
-    let mut device = Device::open()?;
+pub fn scan(target: &Target) -> Result<()> {
+    let mut device = target.open()?;
     let networks = scan_networks(&mut device)?;
     print_networks(&networks);
     Ok(())
@@ -166,8 +166,8 @@ fn print_networks(networks: &[Network]) {
 }
 
 /// `magicbar setup`: pick a network, join it, set the clock.
-pub fn setup() -> Result<()> {
-    let mut device = Device::open()?;
+pub fn setup(target: &Target) -> Result<()> {
+    let mut device = target.open()?;
     println!("magicbar setup\n");
 
     println!("1. Wi-Fi");

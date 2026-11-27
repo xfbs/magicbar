@@ -39,7 +39,12 @@ pub enum After {
 }
 
 /// Carry out `request`.
-pub fn handle<const N: usize>(request: Request, manager: &mut Manager<'_, N>, now_ms: u64) -> (Response, After) {
+pub fn handle<const N: usize>(
+    request: Request,
+    manager: &mut Manager<'_, N>,
+    now_ms: u64,
+    device_key: &[u8; 32],
+) -> (Response, After) {
     match request {
         Request::Info => (
             Response::Info(Info {
@@ -49,6 +54,7 @@ pub fn handle<const N: usize>(request: Request, manager: &mut Manager<'_, N>, no
                 unix_ms: manager.clock().unix_ms(now_ms),
                 utc_offset_min: manager.clock().utc_offset_min(now_ms),
                 zone: Zone::try_from(manager.clock().zone().text()).unwrap_or_default(),
+                device_key: *device_key,
             }),
             After::Nothing,
         ),

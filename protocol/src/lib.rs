@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 /// - 2: time zones as POSIX TZ strings (`SetTime`, `Info`)
 /// - 3: `Log`
 /// - 4: Wi-Fi (`WifiStatus`, `WifiSet`, `WifiForget`, `WifiScan`, `WifiScanResult`)
-pub const VERSION: u16 = 4;
+/// - 5: `Info::device_key`
+pub const VERSION: u16 = 5;
 
 /// USB vendor ID the device uses (Raspberry Pi, as for pico-sdk devices).
 pub const USB_VID: u16 = 0x2e8a;
@@ -157,6 +158,21 @@ pub struct Info {
     pub utc_offset_min: i32,
     /// Its time zone as a POSIX TZ string (empty for UTC).
     pub zone: Zone,
+    /// Its public X25519 key: who it is (to the server, and in the CLI's device list).
+    pub device_key: [u8; 32],
+}
+
+/// A short, human-checkable form of a public key: its first 4 bytes, `a1b2-c3d4`.
+/// For showing, not for identifying (use the whole key for that).
+pub fn fingerprint(key: &[u8; 32]) -> heapless::String<9> {
+    let mut out = heapless::String::new();
+    for (i, b) in key[..4].iter().enumerate() {
+        if i == 2 {
+            let _ = out.push('-');
+        }
+        let _ = core::fmt::write(&mut out, format_args!("{b:02x}"));
+    }
+    out
 }
 
 /// How Wi-Fi is doing.
@@ -347,6 +363,7 @@ mod tests {
             unix_ms: Some(i64::MIN),
             utc_offset_min: i32::MIN,
             zone: Zone::try_from("x".repeat(48).as_str()).unwrap(),
+            device_key: [0xff; 32],
         }));
         round_trip(Request::WifiSet {
             ssid: Ssid::try_from("x".repeat(32).as_str()).unwrap(),
@@ -376,6 +393,13 @@ mod tests {
             unix_ms: i64::MIN,
             zone: Zone::try_from("x".repeat(48).as_str()).unwrap(),
         });
+    }
+
+    #[test]
+    fn fingerprints() {
+        let mut key = [0u8; 32];
+        key[..4].copy_from_slice(&[0xa1, 0xb2, 0xc3, 0xd4]);
+        assert_eq!(fingerprint(&key).as_str(), "a1b2-c3d4");
     }
 
     #[test]

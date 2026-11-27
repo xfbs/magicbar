@@ -1,5 +1,9 @@
-//! `magicbar`: set up and control a magicbar over USB.
+//! `magicbar`: set up and control magicbars.
+//!
+//! `magicbar <device> <command>`: `usb` is the board plugged in (`usb:2` if there are
+//! several); other names are devices reached through a server (`devices.toml`).
 
+mod config;
 mod device;
 mod parse;
 mod wifi;
@@ -10,13 +14,36 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use magicbar_protocol::{Error, Kind, Label, Name, Request, Response, SettingInfo, Text, Zone};
+use magicbar_protocol::{Error, Kind, Label, Name, Request, Response, SettingInfo, Text, Zone, fingerprint};
 
-use crate::device::Device;
+use crate::device::{Device, Target};
 
+/// The first word: a command that doesn't target a device, or a device name.
 #[derive(Parser)]
-#[command(name = "magicbar", version, about = "Set up and control a magicbar over USB")]
+#[command(
+    name = "magicbar",
+    version,
+    about = "Set up and control magicbars",
+    override_usage = "magicbar <DEVICE> <COMMAND>   (DEVICE: usb, usb:2, or a name)\n       magicbar devices",
+    after_help = "Device commands: info, settings, time, notify, logs, wifi, setup, reboot, bootsel.\nSee `magicbar usb --help`."
+)]
 struct Cli {
+    #[command(subcommand)]
+    top: Top,
+}
+
+#[derive(Subcommand)]
+enum Top {
+    /// Boards on USB, devices you know, and this CLI's key.
+    Devices,
+    /// `magicbar <DEVICE> <COMMAND>`.
+    #[command(external_subcommand)]
+    Device(Vec<String>),
+}
+
+/// What to do with a device.
+#[derive(Parser)]
+struct DeviceCli {
     #[command(subcommand)]
     command: Command,
 }
@@ -97,25 +124,77 @@ enum TimeAction {
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().command {
-        Command::Info => info(),
-        Command::Settings { app, label, value } => settings(app, label, value),
-        Command::Time { action: None } => time(),
-        Command::Time { action: Some(TimeAction::Sync { zone }) } => time_sync(zone.as_deref()),
-        Command::Notify { text, color } => notify(&text, &color),
-        Command::Logs { no_follow } => logs(!no_follow),
-        Command::Wifi { action: None } => wifi::status(),
-        Command::Wifi { action: Some(WifiAction::Set { ssid, password }) } => wifi::set(&ssid, password),
-        Command::Wifi { action: Some(WifiAction::Scan) } => wifi::scan(),
-        Command::Wifi { action: Some(WifiAction::Forget) } => wifi::forget(),
-        Command::Setup => wifi::setup(),
-        Command::Reboot => simple(Request::Reboot, "restarting"),
-        Command::Bootsel => simple(Request::Bootsel, "restarting into USB boot mode"),
+    match Cli::parse().top {
+        Top::Devices => devices(),
+        Top::Device(args) => {
+            let name = args[0].clone();
+            // Parse the rest as a device command, with `magicbar <name>` in its help.
+            let program = format!("magicbar {name}");
+            let cli = DeviceCli::parse_from(std::iter::once(program).chain(args.into_iter().skip(1)));
+            run(&Target::parse(&name)?, cli.command)
+        }
     }
 }
 
-fn info() -> Result<()> {
-    let mut device = Device::open()?;
+fn run(target: &Target, command: Command) -> Result<()> {
+    match command {
+        Command::Info => info(target),
+        Command::Settings { app, label, value } => settings(target, app, label, value),
+        Command::Time { action: None } => time(target),
+        Command::Time { action: Some(TimeAction::Sync { zone }) } => time_sync(target, zone.as_deref()),
+        Command::Notify { text, color } => notify(target, &text, &color),
+        Command::Logs { no_follow } => logs(target, !no_follow),
+        Command::Wifi { action: None } => wifi::status(target),
+        Command::Wifi { action: Some(WifiAction::Set { ssid, password }) } => wifi::set(target, &ssid, password),
+        Command::Wifi { action: Some(WifiAction::Scan) } => wifi::scan(target),
+        Command::Wifi { action: Some(WifiAction::Forget) } => wifi::forget(target),
+        Command::Setup => wifi::setup(target),
+        Command::Reboot => simple(target, Request::Reboot, "restarting"),
+        Command::Bootsel => simple(target, Request::Bootsel, "restarting into USB boot mode"),
+    }
+}
+
+/// `magicbar devices`.
+fn devices() -> Result<()> {
+    let dir = config::dir();
+    let (_, cli_public) = config::cli_key(&dir)?;
+    println!("this CLI  key {}  ({})", fingerprint(&cli_public), dir.join("key").display());
+    println!();
+
+    let boards = device::usb_boards()?;
+    if boards.is_empty() {
+        println!("usb       no board plugged in");
+    }
+    let several = boards.len() > 1;
+    for (i, board) in boards.into_iter().enumerate() {
+        let name = if several { format!("usb:{}", i + 1) } else { "usb".to_string() };
+        let serial = board.serial().unwrap_or("no serial").to_string();
+        let key = Device::connect(board)
+            .and_then(|mut d| match d.request(&Request::Info)? {
+                Response::Info(info) => Ok(format!("key {}", fingerprint(&info.device_key))),
+                other => bail!("unexpected answer: {other:?}"),
+            })
+            .unwrap_or_else(|e| format!("({e})"));
+        println!("{name:<9} {key}  serial {serial}");
+    }
+
+    let known = config::Devices::load(&dir)?;
+    for (name, device) in &known.devices {
+        let key: Vec<u8> = (0..device.key.len() / 2)
+            .filter_map(|i| u8::from_str_radix(&device.key[2 * i..2 * i + 2], 16).ok())
+            .collect();
+        let shown = <[u8; 32]>::try_from(key.as_slice()).map(|k| fingerprint(&k).to_string()).unwrap_or("?".into());
+        let server = device.server.as_deref().unwrap_or("default server");
+        println!("{name:<9} key {shown}  via {server}");
+    }
+    if known.devices.is_empty() {
+        println!("\n(no devices reached through a server yet)");
+    }
+    Ok(())
+}
+
+fn info(target: &Target) -> Result<()> {
+    let mut device = target.open()?;
     let Response::Info(info) = device.request(&Request::Info)? else {
         bail!("unexpected answer");
     };
@@ -124,6 +203,7 @@ fn info() -> Result<()> {
     println!("uptime    {}", parse::duration(Duration::from_millis(info.uptime_ms)));
     println!("time      {}", parse::device_time(info.unix_ms, info.utc_offset_min));
     println!("zone      {}", zone_shown(&info.zone));
+    println!("key       {}  ({})", fingerprint(&info.device_key), config::hex(&info.device_key));
     Ok(())
 }
 
@@ -144,8 +224,8 @@ fn all_settings(device: &mut Device) -> Result<Vec<SettingInfo>> {
     Ok(out)
 }
 
-fn settings(app: Option<String>, label: Option<String>, value: Option<String>) -> Result<()> {
-    let mut device = Device::open()?;
+fn settings(target: &Target, app: Option<String>, label: Option<String>, value: Option<String>) -> Result<()> {
+    let mut device = target.open()?;
     let all = all_settings(&mut device)?;
     let matching: Vec<&SettingInfo> = all
         .iter()
@@ -203,8 +283,8 @@ fn hint(kind: &Kind) -> String {
     }
 }
 
-fn time() -> Result<()> {
-    let mut device = Device::open()?;
+fn time(target: &Target) -> Result<()> {
+    let mut device = target.open()?;
     let Response::Info(info) = device.request(&Request::Info)? else {
         bail!("unexpected answer");
     };
@@ -218,7 +298,7 @@ fn time() -> Result<()> {
     Ok(())
 }
 
-fn time_sync(zone: Option<&str>) -> Result<()> {
+fn time_sync(target: &Target, zone: Option<&str>) -> Result<()> {
     let tz = match zone {
         Some(z) => zone::lookup(z)?,
         None => zone::local().unwrap_or_else(|| {
@@ -230,7 +310,7 @@ fn time_sync(zone: Option<&str>) -> Result<()> {
     };
     let zone = Zone::try_from(tz.as_str()).map_err(|_| anyhow::anyhow!("time zone string too long: {tz}"))?;
 
-    let mut device = Device::open()?;
+    let mut device = target.open()?;
     let now = chrono::Utc::now();
     let request = Request::SetTime { unix_ms: now.timestamp_millis(), zone };
     match device.request(&request)? {
@@ -245,14 +325,14 @@ fn time_sync(zone: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn notify(text: &str, color: &str) -> Result<()> {
+fn notify(target: &Target, text: &str, color: &str) -> Result<()> {
     let color = parse::color(color)?;
     let text = Text::try_from(text).map_err(|_| anyhow::anyhow!("text too long (at most 128 bytes)"))?;
-    simple(Request::Notify { text, color }, "shown")
+    simple(target, Request::Notify { text, color }, "shown")
 }
 
-fn simple(request: Request, done: &str) -> Result<()> {
-    let mut device = Device::open()?;
+fn simple(target: &Target, request: Request, done: &str) -> Result<()> {
+    let mut device = target.open()?;
     match device.request(&request)? {
         Response::Done => println!("{done}"),
         other => bail!("unexpected answer: {other:?}"),
@@ -261,8 +341,8 @@ fn simple(request: Request, done: &str) -> Result<()> {
 }
 
 /// Print the device's log since boot (as much as it keeps), then follow it.
-fn logs(follow: bool) -> Result<()> {
-    let mut device = Device::open()?;
+fn logs(target: &Target, follow: bool) -> Result<()> {
+    let mut device = target.open()?;
     let mut position = 0u64;
     let stdout = std::io::stdout();
     loop {
@@ -271,7 +351,7 @@ fn logs(follow: bool) -> Result<()> {
             Err(_) if follow => {
                 // Unplugged or restarting: wait for it to come back.
                 eprintln!("(device went away, waiting…)");
-                device = reconnect();
+                device = reconnect(target);
                 eprintln!("(back)");
                 continue;
             }
@@ -311,10 +391,10 @@ fn logs(follow: bool) -> Result<()> {
 }
 
 /// Wait until the device can be opened again.
-fn reconnect() -> Device {
+fn reconnect(target: &Target) -> Device {
     loop {
         std::thread::sleep(Duration::from_millis(500));
-        if let Ok(device) = Device::open() {
+        if let Ok(device) = target.open() {
             return device;
         }
     }

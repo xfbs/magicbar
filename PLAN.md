@@ -11,8 +11,10 @@ notifications, calendar, …) on the 53×11 LED matrix.
 
 - Flash the UF2, run `magicbar setup`, done
 - Fully usable offline: USB setup plus the buttons on the device
-- Optionally connects to a public relay server for notifications and data
-- Anyone can run it: no accounts, devices and clients are identified by keys
+- Optionally connects to a server (ours, or self-hosted) for notifications,
+  calendar and remote control, from the CLI or a web interface
+- No user accounts: each device is its own small account, protected by its pin
+  and a confirmation on the device
 
 ## Principles
 
@@ -20,9 +22,12 @@ notifications, calendar, …) on the 53×11 LED matrix.
   alarm and timer must keep working without Wi-Fi or server
 - **Configurable on the device.** Most app settings can be changed with the
   buttons; the CLI is a convenience, not a requirement
-- **No accounts.** Identity is a key pair. Pairing is explicit and local
-- **Don't trust the server more than needed.** It routes messages; ideally it
-  can't read or forge them (see [Security](#security))
+- **No accounts.** Devices and CLIs are identified by keys. Logging in to a device
+  takes its pin *and* a press on the device
+- **The server is trusted.** It talks to the device directly, with full access
+  (web interface, calendar, maybe OTA). Its key is pinned in the firmware, so a
+  fake server can't take over; self-host if you'd rather not trust ours (see
+  [Security](#security))
 - **Develop on the host.** Apps, drawing and protocol logic are `no_std` crates
   that also run in the simulator and in host tests. The firmware only adds
   hardware
@@ -30,19 +35,25 @@ notifications, calendar, …) on the 53×11 LED matrix.
 ## Architecture
 
 ```
-            USB (setup, pairing, config)
-  ┌───────┐ ─────────────────────────────► ┌──────────────────────────┐
-  │  CLI  │                                │ device (firmware)        │
-  └───────┘                                │  apps ─ app manager      │
-      │                                    │  scene/gfx ─ driver      │
-      │ encrypted (Noise)                  │  settings in flash       │
-      ▼                                    └──────────────────────────┘
-  ┌──────────────┐   encrypted (Noise), device-initiated TCP  ▲
-  │ relay server │ ───────────────────────────────────────────┘
+  ┌───────┐  USB (always available, no login needed)    ┌───────────────────────┐
+  │  CLI  │ ──────────────────────────────────────────► │ device (firmware)     │
+  └───────┘                                             │  apps, menu, settings │
+      │ Noise over TCP                                  └───────────────────────┘
+      ▼                                                             ▲
+  ┌──────────────┐  Noise over TCP, opened by the device (NAT)     │
+  │    server    │ ─────────────────────────────────────────────────┘
+  │ logins, apps │  server sends Requests, device answers
   └──────────────┘
-      ▲
-      │ HTTP: scripts, CI, webhooks, … (send a notification)
+      ▲      ▲
+      │      └─ web interface (cookie logins)
+      └─ later: HTTP for scripts / CI (send a notification)
 ```
+
+**One protocol everywhere.** The `Request` / `Response` messages used over USB
+are also what travels inside the encrypted connection. The device always
+answers; whoever may talk to it asks. Over USB that's the CLI; over the network
+it's the server, either forwarding a logged-in CLI's or web user's request, or
+on its own behalf (calendar events, notifications).
 
 ### Crates
 
@@ -52,8 +63,8 @@ notifications, calendar, …) on the 53×11 LED matrix.
 | `protocol/`  | `no_std`         | message types (postcard) for USB config and the server     |
 | `firmware/`  | RP2350           | hardware only: driver, pins, USB, Wi-Fi, flash, net tasks ✅ |
 | `simulator/` | host             | runs `core` in a window, keyboard as buttons ✅             |
-| `cli/`       | host             | `magicbar` command: setup, pairing, config, flashing       |
-| `server/`    | host             | relay: holds device connections, delivers messages         |
+| `cli/`       | host             | `magicbar <device> <command>`: USB or via the server ✅      |
+| `server/`    | host             | device connections, logins, forwarding, calendar / CI, web |
 
 Display driver: [galactic-unicorn-oxide](https://github.com/Velrok/galactic-unicorn-oxide),
 git dependency pinned by commit. Fork if we need changes.
@@ -193,54 +204,82 @@ CLI uses `nusb` (no drivers needed on macOS or Linux).
 - **Settings are generic:** the CLI asks for setting #0, #1, … and gets app,
   label, kind and value; any app's settings work without CLI changes
 
-| Command                                   | Does                                          |
-| ----------------------------------------- | --------------------------------------------- |
-| `magicbar info`                           | firmware, protocol, uptime, device clock      |
-| `magicbar settings [app] [label] [value]` | list all / one app / one setting / change it  |
-| `magicbar time` / `magicbar time sync`    | compare / set the device clock and time zone  |
-| `magicbar notify TEXT [--color c]`        | show a notification                           |
-| `magicbar logs [--no-follow]`             | log since boot, then follow (survives replug) |
-| `magicbar reboot` / `bootsel`             | restart / restart into USB boot mode          |
-| `magicbar setup`, `wifi`, `pair`          | later (phase 3)                               |
+The CLI addresses a device first: `magicbar <device> <command>`. `usb` is always
+there (the board plugged in; `usb:1` etc. if there are several); logging in adds
+named devices reached through the server. A few words are reserved for
+commands that don't target a device and can't be device names.
+
+| Command                                         | Does                                    |
+| ----------------------------------------------- | --------------------------------------- |
+| `magicbar <device> info`                        | firmware, protocol, uptime, clock, key  |
+| `magicbar <device> settings [app] [label] [v]`  | list / show / change settings           |
+| `magicbar <device> time [sync]`                 | compare / set the clock and time zone   |
+| `magicbar <device> notify TEXT [--color c]`     | show a notification                     |
+| `magicbar <device> logs [--no-follow]`          | log since boot, then follow             |
+| `magicbar <device> wifi [set / scan / forget]`  | Wi-Fi                                   |
+| `magicbar <device> setup`                       | guided: Wi-Fi + clock                   |
+| `magicbar <device> reboot / bootsel`            | restart / USB boot mode                 |
+| `magicbar devices`                              | list known devices                      |
+| `magicbar login NAME` / `magicbar usb login NAME` | log in with the pin / over USB, no press |
+| `magicbar logout NAME`, `magicbar NAME logins`  | log out / list and revoke logins        |
 
 Flashing stays with `picotool` for now. Later idea: embed the UF2 in the CLI,
 `bootsel`, and copy it to the drive that appears; no picotool needed.
 
-### Pairing (draft)
+### Logins (pin + confirmation)
 
-- Every device and every CLI install has its own key pair, made on first use
-- **Over USB:** `magicbar pair` exchanges public keys. The device stores the
-  CLI's key as trusted. Physical access is the proof
-- **Remote (later):** the CLI asks via the server; the device shows a short
-  code and you confirm with a button. Lets a second laptop or phone pair
-  without a cable
-- A paired client can then talk to the device through the server, from
-  anywhere
+- **Pin:** generated by the server when a device first registers; 8 characters
+  without look-alikes (`K7Q2-M9XD`, ~40 bits). The server keeps only a salted hash
+  (Argon2); the device keeps the pin to show it under `SYSTEM › PIN`. A new pin
+  can be made from the device or the web; that doesn't log anyone out
+- **Logging in:** `magicbar login desk` (or the web login page) asks for the pin.
+  If right, the device shows `LOGIN? <name>`: **hold C** accepts, **tap D**
+  declines, no answer in 2 minutes declines. Wrong pins are rate limited (e.g. 5
+  per minute per device)
+- **After:** a CLI login is its public key, remembered by the server for that
+  device (the CLI proves it on every connection). A web login is a cookie
+  (random 256-bit, `HttpOnly`, `Secure`, `SameSite`; the server stores its hash)
+- **Expiry:** CLI and web logins expire after 30 days unused
+- **Several devices:** one CLI or browser can be logged in to several, each with
+  its own pin and confirmation
+- **Overview:** `magicbar desk logins` and the web interface list logins (kind,
+  name, logged in, last used, last IP; location from GeoIP later) and revoke
+  them. `SYSTEM › LOGOUT ALL` on the device drops them all
+- **USB shortcut:** `magicbar usb login desk` reads the pin over USB and logs in
+  without the press: physical access is proof enough
 
 ## Security
 
-- **Transport:** Noise (IK or XK; X25519, ChaCha20-Poly1305, BLAKE2s) over one
-  long-lived TCP connection that the device opens. Works behind NAT
-- **Server key:** the default relay's public key is built into the firmware;
-  `server set` overrides it for self-hosting
-- **Device identity:** key pair generated on first boot from the RP2350's
-  hardware RNG, kept in flash. The server knows devices only by public key
-- **No accounts, so who may send to a device?** Proposal: the device itself
-  decides. It keeps the list of paired client keys and only accepts messages
-  signed by one of them. The server just routes by device key, so a
-  compromised server can't forge messages
-- **Sending notifications from scripts / CI:** needs a credential that a paired
-  client issues, e.g. a token scoped to "notifications for this device".
-  Details open
-- **Firmware updates (later):** images signed with Ed25519; the device only
-  installs what verifies
-- **Time** comes from the server over the encrypted channel (not plain NTP);
-  set by the CLI when offline
+- **Transport:** Noise `IK` (X25519, ChaCha20-Poly1305, BLAKE2s) over TCP. The
+  device and the CLI know the server's public key and send their own; one layer,
+  no WebSocket
+- **Keys:** X25519 everywhere. Device key: generated on first boot from the
+  RP2350's hardware RNG, kept in flash. CLI key: generated on first use, in
+  `~/.config/magicbar/`. Server key: in its config; its public half is built
+  into the firmware and the CLI, overridable for self-hosting
+- **The server is trusted** with full access to the device: it's the gatekeeper
+  for logins, and it serves the web interface, calendar and maybe OTA. Whoever
+  controls the server controls its devices. Safeguards: the pinned server key
+  (a fake server can't take over), and self-hosting
+- **Secrets on the server:** private calendar URLs, CI tokens. Inherent in "the
+  server fetches them"; say so in the docs
+- **Firmware updates (if ever):** signed with an Ed25519 key that never lives on
+  the server, so a server breach can push settings and notifications, but not
+  code
+- **Possible later: locked mode.** A device setting: while locked, the device
+  accepts only notifications, calendar events and status from the server;
+  anything else must be signed by a key enrolled over USB (with a counter against
+  replays). Not planned now; the envelope can grow an optional signature
 - **Known weak spot:** the Wi-Fi password sits in flash unencrypted. Normal for
   this class of device; revisit with RP2350 OTP / secure boot if it matters
 
-Crates to evaluate: `snow` (Noise, needs `alloc`: fine with a small heap),
-`ed25519-dalek`, `x25519-dalek`, `chacha20poly1305` (all `no_std`).
+**Noise library: `clatter`** on device, server and CLI: `no_std` without a heap
+(fixed memory on the device), one implementation everywhere. Only the features
+we use (`use-25519`, `use-chacha20poly1305`, `use-blake2`; no post-quantum or
+AES). A host test checks it against `snow`, the long-established Rust
+implementation, so it follows the spec; `snow` is only a test dependency. Our
+own code: a 2-byte length prefix per Noise message on TCP (as the spec
+suggests), our `Request` / `Response` inside, key storage.
 
 ## Storage
 
@@ -329,35 +368,37 @@ driver) on PIO1, DMA channel 3. The chip's own firmware (~230 KiB) is built in.
   failures retry after 1 min, slowing to 1 h. Kept as an option (`SYSTEM › NTP`,
   on by default) for boards that never connect to a server. Replies must echo a
   random value (stops blind spoofing; plain NTP can't stop someone on the LAN)
-- [ ] Device key pair, `magicbar pair` over USB
-- [ ] `server/`: Noise listener, device registry by key, routing
-- [ ] Device ↔ server connection, time sync
-- [ ] Notifications end to end (`POST /notify` → device)
 
-### 4. Integrations and updates
+### 4. Server
 
-- [ ] Calendar app and event source
-- [ ] Status app and a CI source
-- [ ] Remote pairing with on-device confirmation
-- [ ] Signed firmware updates (A/B)
+- [x] **A Keys and CLI shape:** device key (hardware RNG, flash), CLI key, CLI
+  device list, `magicbar <device> <command>` with `usb`, key in `info`
+- [ ] **B Server skeleton:** `server/` crate; device connects with Noise `IK`,
+  registers, gets its pin; CLI connects; server forwards requests
+  (`magicbar desk info` over the network). Network app shows the server link
+- [ ] **C Logins:** pin, `LOGIN?` on the device, CLI logins, `logins`, revoke,
+  `LOGOUT ALL`, USB shortcut, expiry
+- [ ] **D Calendar:** server fetches iCal links, expands repeats, sends the next
+  24 h (≤ 20 events) when they change; device Calendar app shows the next event
+  and makes its own reminders (work offline). Events in RAM first
+- [ ] **E More:** web interface (cookie logins, login list), CI status, HTTP
+  notify for scripts
+
+### 5. Later
+
+- [ ] Signed firmware updates (A/B), signing key off the server
+- [ ] Locked mode (see Security)
 
 ## Open questions
 
-- **Device identity key type:** Ed25519 (signing) or X25519 (Noise)? One key
-  can be converted to the other, but separate keys are cleaner
-- **Notification senders:** how does a script or CI job get permission to
-  notify a device without accounts? Scoped tokens issued by a paired client?
-- **Calendar source:** who fetches the calendar?
-  - the server fetches a private ICS URL (simple, but the server sees it)
-  - the CLI or a small agent on your machine fetches it and pushes events
-    (private, but needs that machine running)
-  - the device fetches ICS over HTTPS itself (heavy for a microcontroller)
-- **Server transport:** raw TCP, or WebSocket so it can sit behind ordinary
-  HTTP proxies and hosting?
-- **Messages to an offline device:** does the server queue them? For how long?
-- **Abuse:** a public relay needs rate limits per device / sender key
-- **Remote pairing flow:** code shown on the device and typed into the CLI, or
-  the other way round?
+- **Messages to an offline device:** does the server queue notifications? For
+  how long?
+- **Abuse on a public server:** rate limits per device and per login, beyond the
+  pin limit
+- **Web login details:** the login page flow, cookies across several devices
+- **Calendar:** events in flash too (reminders after an offline reboot)?
+- **Scripts / CI sending notifications:** HTTP with a per-device token? Issued
+  how?
 
 ## Decision log
 
@@ -385,3 +426,10 @@ driver) on PIO1, DMA channel 3. The chip's own firmware (~230 KiB) is built in.
 - SNTP for time, kept as an option (`SYSTEM › NTP`) next to the server
 - A = next / + everywhere (apps, menu list, values), B = previous / −. A is the
   top button. A swipes left, B right
+- Server design: one Noise layer (`IK`), server trusted with full access (web
+  interface, calendar, maybe OTA); X25519 keys; logins = device pin + hold C on
+  the device; CLI and web logins expire after 30 days unused
+- CLI: `magicbar <device> <command>`, `usb` always there
+- Signed commands / "dumb relay": not now; possible later as locked mode with
+  USB-only key enrolment
+- Noise via `clatter` everywhere (no heap on the device), checked against `snow` in a test

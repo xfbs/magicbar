@@ -13,6 +13,7 @@
 //! - [`settings`], [`menu`]: what apps let you change, and the menu that changes it
 //! - [`time`], [`zone`]: wall clock, calendar, time zones with daylight saving
 //! - [`persist`]: saving settings across reboots
+//! - [`identity`]: the device's key pair
 //! - [`net`]: Wi-Fi credentials and status, as plain data
 //! - [`ntp`]: SNTP packets (network time)
 //! - [`scene`], [`text`]: drawing helpers
@@ -21,6 +22,7 @@
 pub mod app;
 pub mod apps;
 mod framebuffer;
+pub mod identity;
 pub mod input;
 pub mod levels;
 pub mod logring;

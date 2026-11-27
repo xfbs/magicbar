@@ -22,14 +22,18 @@ Third-party licences: see `THIRD_PARTY.md`.
 
 ```sh
 cargo install --path cli              # installs `magicbar`
-magicbar settings                     # all settings
-magicbar settings alarm time 06:45    # change one
-magicbar setup                        # guided: Wi-Fi + clock
-magicbar wifi                         # status; also: wifi set NAME, wifi scan, wifi forget
-magicbar time sync                    # set the clock from this computer
-magicbar notify "build failed" --color red
-magicbar logs                         # device log since boot, then follow
+magicbar devices                      # boards on USB, known devices, this CLI's key
+magicbar usb setup                    # guided: Wi-Fi + clock
+magicbar usb settings                 # all settings
+magicbar usb settings alarm time 06:45
+magicbar usb wifi                     # status; also: wifi set NAME, wifi scan, wifi forget
+magicbar usb time sync                # set the clock from this computer
+magicbar usb notify "build failed" --color red
+magicbar usb logs                     # device log since boot, then follow
 ```
+
+`usb` is the board plugged in (`usb:2` if there are several). Other names will be
+devices reached through the server (`~/.config/magicbar/devices.toml`).
 
 - **Flashing:** a running board with this firmware (or the
   galactic-unicorn-oxide demo) reboots into BOOTSEL by itself. Otherwise hold

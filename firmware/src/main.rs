@@ -16,7 +16,9 @@ use embassy_executor::Spawner;
 use embassy_rp::bind_interrupts;
 use embassy_rp::flash::{Blocking, Flash};
 use embassy_rp::dma;
-use embassy_rp::peripherals::{DMA_CH3, PIO0, PIO1, USB};
+use embassy_rp::peripherals::{DMA_CH3, PIO0, PIO1, TRNG, USB};
+use embassy_rp::trng::{self, Trng};
+use embassy_rp::Peri;
 use embassy_rp::pio::{self, Pio};
 use embassy_rp::usb::{self as rp_usb, Driver};
 use embassy_time::{Duration, Instant, Ticker};
@@ -29,7 +31,8 @@ use magicbar_core::apps::{
 };
 use magicbar_core::input::{Button, Buttons};
 use magicbar_core::net::{Credentials, Password, Ssid};
-use magicbar_core::persist::{Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY};
+use magicbar_core::identity::{self, PublicKey};
+use magicbar_core::persist::{DEVICE_KEY, Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY};
 use magicbar_core::zone::{TimeZone, ZoneText};
 
 use crate::config::After;
@@ -47,6 +50,7 @@ bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => rp_usb::InterruptHandler<USB>;
     PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
     PIO1_IRQ_0 => pio::InterruptHandler<PIO1>;
+    TRNG_IRQ => trng::InterruptHandler<TRNG>;
     // Shared: the audio driver and the Wi-Fi chip's DMA each handle only their own channel.
     DMA_IRQ_0 => AudioInterruptHandler, dma::InterruptHandler<DMA_CH3>;
 });
@@ -123,6 +127,32 @@ fn set_clock_from_build_time<const N: usize>(manager: &mut Manager<'_, N>) {
     info!("clock set to build time, zone {:?}", clock.zone().text());
 }
 
+/// The device's public key: its secret half is loaded from flash, or made from the
+/// hardware random number generator on first boot and saved.
+///
+/// If flash can't be read, a new key is made: the old one was lost anyway.
+async fn load_or_make_device_key<F>(store: &mut Store<F>, trng: Peri<'static, TRNG>) -> PublicKey
+where
+    F: embedded_storage_async::nor_flash::NorFlash,
+{
+    let secret = match store.get(DEVICE_KEY).await {
+        Ok(Some(Stored::SecretKey(secret))) => secret,
+        other => {
+            if let Err(e) = other {
+                info!("reading the device key failed ({e:?}); making a new one");
+            }
+            let mut secret = [0u8; 32];
+            Trng::new(trng, Irqs, trng::Config::default()).fill_bytes(&mut secret).await;
+            if let Err(e) = store.save(DEVICE_KEY, Stored::SecretKey(secret)).await {
+                info!("saving the new device key failed: {e:?}");
+            }
+            info!("made a new device key");
+            secret
+        }
+    };
+    identity::public_key(&secret)
+}
+
 /// The driver's name for `button`.
 fn pin_for(button: Button) -> galactic_unicorn::Button {
     use galactic_unicorn::Button as Hw;
@@ -183,6 +213,8 @@ async fn main(spawner: Spawner) {
     set_clock_from_build_time(&mut manager);
     let loaded = store.load(&mut manager, Instant::now().as_millis()).await;
     info!("settings loaded: {loaded:?}");
+    let device_key = load_or_make_device_key(&mut store, p.TRNG).await;
+    info!("device key {}", magicbar_protocol::fingerprint(&device_key));
     match store.get(WIFI_KEY).await {
         Ok(Some(Stored::Wifi(creds))) if !creds.ssid.is_empty() => {
             info!("wifi network: {:?}", creds.ssid.as_str());
@@ -236,7 +268,7 @@ async fn main(spawner: Spawner) {
             } else if !matches!(request, magicbar_protocol::Request::Log { .. } | magicbar_protocol::Request::WifiScanResult(_)) {
                 info!("request {request:?}");
             }
-            let (response, after) = config::handle(request, &mut manager, now_ms);
+            let (response, after) = config::handle(request, &mut manager, now_ms, &device_key);
             config::RESPONSES.send(response).await;
             match after {
                 After::Nothing => {}

@@ -1,8 +1,8 @@
 //! Finding a device and talking to it.
 //!
 //! A device is named on the command line: `usb` for the board plugged in (`usb:2` if
-//! there are several), or a name from `devices.toml` (reached through a server,
-//! coming in phase 4B).
+//! there are several), or a name from `devices.toml`, reached through a server.
+//! Either way it answers the same requests.
 
 use std::io::{BufRead, Write};
 use std::time::Duration;
@@ -15,6 +15,7 @@ use nusb::transfer::{Bulk, In, Out};
 use nusb::{DeviceInfo, MaybeFuture};
 
 use crate::config;
+use crate::remote::Remote;
 
 /// How long to wait for an answer.
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -47,13 +48,27 @@ impl Target {
         match self {
             Target::Usb(n) => Device::open_usb(*n),
             Target::Named(name) => {
-                let devices = config::Devices::load(&config::dir())?;
-                if devices.devices.contains_key(name) {
-                    bail!("{name} is reached through the server, which isn't there yet (phase 4B)");
-                }
-                let mut known: Vec<&str> = vec!["usb"];
-                known.extend(devices.devices.keys().map(String::as_str));
-                bail!("unknown device {name:?}; known: {}", known.join(", "));
+                let dir = config::dir();
+                let devices = config::Devices::load(&dir)?;
+                let Some(known) = devices.devices.get(name) else {
+                    let mut names: Vec<&str> = vec!["usb"];
+                    names.extend(devices.devices.keys().map(String::as_str));
+                    bail!(
+                        "unknown device {name:?}; known: {}. (With it plugged in: magicbar usb login {name})",
+                        names.join(", ")
+                    );
+                };
+                let (secret, _) = config::cli_key(&dir)?;
+                let remote = Remote::connect(
+                    &known.server,
+                    &config::unhex(&known.server_key)?,
+                    &secret,
+                    config::unhex(&known.key)?,
+                    name,
+                )?;
+                let mut device = Device::Remote(remote);
+                device.check_version()?;
+                Ok(device)
             }
         }
     }
@@ -93,15 +108,64 @@ pub fn usb_boards() -> Result<Vec<UsbBoard>> {
     Ok(boards)
 }
 
-/// A connected device.
-pub struct Device {
-    from_device: EndpointRead<Bulk>,
-    to_device: EndpointWrite<Bulk>,
+/// A connected device: over USB, or through the server.
+pub enum Device {
+    /// Plugged in.
+    Usb(Usb),
+    /// Through the server.
+    Remote(Remote),
 }
 
 impl Device {
     /// Open the board on USB: the only one, or the `n`-th (from 1).
     pub fn open_usb(n: Option<usize>) -> Result<Self> {
+        let mut device = Device::Usb(Usb::open(n)?);
+        device.check_version()?;
+        Ok(device)
+    }
+
+    /// Connect to `board` on USB.
+    pub fn connect(board: UsbBoard) -> Result<Self> {
+        let mut device = Device::Usb(Usb::connect(board)?);
+        device.check_version()?;
+        Ok(device)
+    }
+
+    /// Send `request`, wait for the response.
+    pub fn request(&mut self, request: &Request) -> Result<Response> {
+        match self {
+            Device::Usb(usb) => usb.request(request),
+            Device::Remote(remote) => remote.request(request),
+        }
+    }
+
+    /// Whether this is the board plugged in.
+    pub fn is_usb(&self) -> bool {
+        matches!(self, Device::Usb(_))
+    }
+
+    fn check_version(&mut self) -> Result<()> {
+        match self.request(&Request::Info)? {
+            Response::Info(info) if info.protocol == protocol::VERSION => Ok(()),
+            Response::Info(info) => bail!(
+                "the device speaks protocol version {}, this CLI version {}: update the {}",
+                info.protocol,
+                protocol::VERSION,
+                if info.protocol > protocol::VERSION { "CLI" } else { "firmware" }
+            ),
+            other => bail!("unexpected answer to Info: {other:?} (protocol mismatch?)"),
+        }
+    }
+}
+
+/// The board on USB, connected.
+pub struct Usb {
+    from_device: EndpointRead<Bulk>,
+    to_device: EndpointWrite<Bulk>,
+}
+
+impl Usb {
+    fn open(n: Option<usize>) -> Result<Self> {
         let mut boards = usb_boards()?;
         let board = match (n, boards.len()) {
             (_, 0) => bail!("no magicbar found on USB: is it plugged in and running the magicbar firmware?"),
@@ -120,8 +184,7 @@ impl Device {
         Self::connect(board)
     }
 
-    /// Connect to `board` and check it speaks our protocol version.
-    pub fn connect(board: UsbBoard) -> Result<Self> {
+    fn connect(board: UsbBoard) -> Result<Self> {
         let device = board.info.open().wait().context("opening the device")?;
         let interface = device
             .claim_interface(board.interface)
@@ -142,22 +205,7 @@ impl Device {
         let mut to_device = interface.endpoint::<Bulk, Out>(out_addr)?.writer(protocol::MAX_PACKET.into());
         to_device.set_write_timeout(TIMEOUT);
 
-        let mut device = Self { from_device, to_device };
-        device.check_version()?;
-        Ok(device)
-    }
-
-    fn check_version(&mut self) -> Result<()> {
-        match self.request(&Request::Info)? {
-            Response::Info(info) if info.protocol == protocol::VERSION => Ok(()),
-            Response::Info(info) => bail!(
-                "the device speaks protocol version {}, this CLI version {}: update the {}",
-                info.protocol,
-                protocol::VERSION,
-                if info.protocol > protocol::VERSION { "CLI" } else { "firmware" }
-            ),
-            other => bail!("unexpected answer to Info: {other:?} (protocol mismatch?)"),
-        }
+        Ok(Self { from_device, to_device })
     }
 
     /// Send `request`, wait for the response.

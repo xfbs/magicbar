@@ -16,6 +16,19 @@ cd firmware && cargo run --release    # build and flash the board over USB
 cargo run -p magicbar-cli -- info     # talk to the board (see below)
 ```
 
+### Server
+
+```sh
+cargo run -p magicbar-server                       # prints its key; data in ./server-data
+magicbar usb server set 192.168.1.10:7700 <KEY>    # point the board at it (USB only)
+magicbar usb server                                # → connected
+magicbar usb login desk                            # the board vouches for this CLI
+magicbar desk info                                 # now through the server, from anywhere
+```
+
+The first time, macOS may ask whether `magicbar-server` may accept incoming
+connections.
+
 Third-party licences: see `THIRD_PARTY.md`.
 
 ## CLI

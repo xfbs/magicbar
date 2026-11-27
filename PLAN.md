@@ -373,9 +373,12 @@ driver) on PIO1, DMA channel 3. The chip's own firmware (~230 KiB) is built in.
 
 - [x] **A Keys and CLI shape:** device key (hardware RNG, flash), CLI key, CLI
   device list, `magicbar <device> <command>` with `usb`, key in `info`
-- [ ] **B Server skeleton:** `server/` crate; device connects with Noise `IK`,
-  registers, gets its pin; CLI connects; server forwards requests
-  (`magicbar desk info` over the network). Network app shows the server link
+- [x] **B Server skeleton:** `server/` crate; device connects with Noise `IK`
+  (`clatter`, checked against `snow`); CLI connects; server forwards requests
+  (`magicbar desk info` over the network). Logins so far via the USB shortcut
+  (`magicbar usb login desk`: the device vouches for the CLI over its own link).
+  `magicbar usb server set` (USB only). Network app shows the server link. The
+  pin moves to C
 - [ ] **C Logins:** pin, `LOGIN?` on the device, CLI logins, `logins`, revoke,
   `LOGOUT ALL`, USB shortcut, expiry
 - [ ] **D Calendar:** server fetches iCal links, expands repeats, sends the next

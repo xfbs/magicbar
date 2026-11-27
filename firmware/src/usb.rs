@@ -11,7 +11,7 @@ use embassy_rp::usb::{Driver, Endpoint, In, Out};
 use embassy_usb::driver::{Endpoint as _, EndpointIn as _, EndpointOut as _};
 use magicbar_protocol as protocol;
 
-use crate::config::{REQUESTS, RESPONSES};
+use crate::config::{REQUESTS, RESPONSES, Source};
 use crate::logbuf;
 use embassy_usb::class::cdc_acm::{CdcAcmClass, Sender, State};
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
@@ -151,7 +151,7 @@ async fn serve(mut from_host: Endpoint<'static, USB, Out>, mut to_host: Endpoint
             }
             let response = match (overflow, protocol::decode::<protocol::Request>(&mut frame[..len])) {
                 (false, Ok(request)) => {
-                    REQUESTS.send(request).await;
+                    REQUESTS.send((Source::Usb, request)).await;
                     RESPONSES.receive().await
                 }
                 _ => protocol::Response::Error(protocol::Error::BadRequest),

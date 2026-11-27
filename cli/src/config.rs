@@ -68,9 +68,10 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
 pub struct Known {
     /// Its public key, hex.
     pub key: String,
-    /// The server it's reached through (`host:port`); the default one if not set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server: Option<String>,
+    /// The server it's reached through, `host:port`.
+    pub server: String,
+    /// That server's public key, hex.
+    pub server_key: String,
 }
 
 /// `devices.toml`.
@@ -93,7 +94,6 @@ impl Devices {
     }
 
     /// Write `devices.toml` to `dir`.
-    #[allow(dead_code)] // used by `magicbar login` (phase 4C)
     pub fn save(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let path = dir.join("devices.toml");
@@ -101,7 +101,6 @@ impl Devices {
     }
 
     /// Add or replace a device. Names must be usable on the command line.
-    #[allow(dead_code)] // used by `magicbar login` (phase 4C)
     pub fn insert(&mut self, name: &str, known: Known) -> Result<()> {
         check_name(name)?;
         self.devices.insert(name.to_string(), known);
@@ -129,6 +128,19 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A 32-byte key from 64 hex digits.
+pub fn unhex(text: &str) -> Result<[u8; 32]> {
+    let text = text.trim();
+    if text.len() != 64 || !text.is_ascii() {
+        bail!("expected a key: 64 hex digits");
+    }
+    let mut key = [0u8; 32];
+    for (i, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(|_| anyhow::anyhow!("expected hex digits"))?;
+    }
+    Ok(key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,12 +163,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(Devices::load(dir.path()).unwrap(), Devices::default(), "none yet");
         let mut devices = Devices::default();
-        let known = Known { key: hex(&[0xab; 32]), server: Some("magicbar.example:7700".into()) };
+        let known = Known { key: hex(&[0xab; 32]), server: "magicbar.example:7700".into(), server_key: hex(&[0xcd; 32]) };
         devices.insert("desk", known.clone()).unwrap();
         devices.save(dir.path()).unwrap();
         let back = Devices::load(dir.path()).unwrap();
         assert_eq!(back.devices.get("desk"), Some(&known));
         println!("{}", fs::read_to_string(dir.path().join("devices.toml")).unwrap());
+    }
+
+    #[test]
+    fn hex_round_trip() {
+        let key = [0x0f; 32];
+        assert_eq!(unhex(&hex(&key)).unwrap(), key);
+        assert!(unhex("abc").is_err());
+        assert!(unhex(&"zz".repeat(32)).is_err());
     }
 
     #[test]

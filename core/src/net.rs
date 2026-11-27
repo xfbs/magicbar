@@ -89,6 +89,51 @@ impl WifiStatus {
     }
 }
 
+/// A server address, `host:port`.
+pub type Address = heapless::String<64>;
+
+/// Which server to connect to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerConfig {
+    /// `host:port` (empty: no server).
+    pub address: Address,
+    /// Its public key: only a server that has the matching secret key is accepted.
+    pub key: [u8; 32],
+}
+
+/// How the server connection is doing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ServerState {
+    /// No server set, or no network yet.
+    #[default]
+    Off,
+    /// Connecting.
+    Connecting,
+    /// Connected (the server proved its key).
+    Connected,
+    /// The last attempt failed; trying again after a pause.
+    Retrying {
+        /// What went wrong.
+        reason: Reason,
+    },
+}
+
+/// The server connection, for the CLI and the Network app.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerStatus {
+    /// Where (empty: none set).
+    pub address: Address,
+    /// How it's going.
+    pub state: ServerState,
+}
+
+impl ServerStatus {
+    /// Nothing set.
+    pub const fn new() -> Self {
+        Self { address: Address::new(), state: ServerState::Off }
+    }
+}
+
 /// Pauses between attempts: 1 s, doubling, at most 60 s. Starts over on success.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Backoff {

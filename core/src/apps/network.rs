@@ -1,4 +1,4 @@
-//! Network: how Wi-Fi is doing (later also the server connection).
+//! Network: how Wi-Fi and the server connection are doing.
 //!
 //! ```text
 //!  ▁▃▅▇  home  192.168.2.204  -54 dBm      signal bars, then details (scrolling)
@@ -8,13 +8,15 @@
 //! - Joining / getting an address: bars animate, amber
 //! - Failed (retrying): red, with the reason
 //! - No network set / starting: dim
+//! - After the Wi-Fi details, if a server is set: `server ok`, `server: connecting`,
+//!   or `server: <why it failed>`
 
 use core::fmt::Write as _;
 
 use embedded_graphics::{prelude::*, primitives::Rectangle};
 
 use crate::app::{App, Ctx};
-use crate::net::{WifiState, WifiStatus};
+use crate::net::{ServerState, ServerStatus, WifiState, WifiStatus};
 use crate::text::{self, SMALL_FONT};
 use crate::{Framebuffer, HEIGHT, Rgb888, WIDTH};
 
@@ -65,8 +67,27 @@ fn bars(wifi: &WifiStatus, now_ms: u64) -> (u8, Rgb888) {
     }
 }
 
+/// The server part of the details: empty if no server is set.
+fn server_details(server: &ServerStatus, out: &mut heapless::String<128>) {
+    if server.address.is_empty() {
+        return;
+    }
+    match &server.state {
+        ServerState::Off => {}
+        ServerState::Connecting => {
+            let _ = out.push_str("  server: connecting");
+        }
+        ServerState::Connected => {
+            let _ = out.push_str("  server ok");
+        }
+        ServerState::Retrying { reason } => {
+            let _ = write!(out, "  server: {reason}");
+        }
+    }
+}
+
 /// What to say, and in which colour.
-fn details(wifi: &WifiStatus) -> (heapless::String<96>, Rgb888) {
+fn details(wifi: &WifiStatus) -> (heapless::String<128>, Rgb888) {
     let mut s = heapless::String::new();
     let ssid = wifi.ssid.as_str();
     let color = match &wifi.state {
@@ -137,7 +158,8 @@ impl App for Network {
     fn render(&mut self, ctx: &Ctx, fb: &mut Framebuffer) {
         let (lit, bar_color) = bars(ctx.wifi, ctx.now_ms);
         draw_bars(lit, bar_color, fb);
-        let (line, color) = details(ctx.wifi);
+        let (mut line, color) = details(ctx.wifi);
+        server_details(ctx.server, &mut line);
         draw_details(&line, color, ctx.now_ms, fb);
     }
 }
@@ -154,7 +176,8 @@ mod tests {
 
     fn draw(wifi: &WifiStatus, now_ms: u64) -> Framebuffer {
         let clock = WallClock::new();
-        let ctx = Ctx { now_ms, clock: &clock, wifi };
+        let ctx = Ctx::new(now_ms, &clock);
+        let ctx = Ctx { wifi, ..ctx };
         let mut fb = Framebuffer::new();
         Network::new().render(&ctx, &mut fb);
         fb
@@ -195,6 +218,23 @@ mod tests {
         assert_ne!(draw(&connected, 0), draw(&connected, 1000), "scrolls");
         let off = WifiStatus { state: WifiState::Off, ..Default::default() };
         assert_eq!(draw(&off, 0), draw(&off, 1000), "fits: still");
+    }
+
+    #[test]
+    fn server_state_follows_the_wifi_details() {
+        let mut line = heapless::String::new();
+        server_details(&ServerStatus::new(), &mut line);
+        assert_eq!(line.as_str(), "", "no server set: nothing");
+        let address = crate::net::Address::try_from("magicbar.example:7700").unwrap();
+        for (state, text) in [
+            (ServerState::Connecting, "  server: connecting"),
+            (ServerState::Connected, "  server ok"),
+            (ServerState::Retrying { reason: Reason::try_from("no route").unwrap() }, "  server: no route"),
+        ] {
+            let mut line = heapless::String::new();
+            server_details(&ServerStatus { address: address.clone(), state }, &mut line);
+            assert_eq!(line.as_str(), text);
+        }
     }
 
     #[test]

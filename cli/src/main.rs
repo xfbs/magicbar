@@ -6,6 +6,8 @@
 mod config;
 mod device;
 mod parse;
+mod remote;
+mod server;
 mod wifi;
 mod zone;
 
@@ -90,10 +92,35 @@ enum Command {
     },
     /// Guided setup: Wi-Fi and clock.
     Setup,
+    /// The server connection: status, or `set`.
+    Server {
+        #[command(subcommand)]
+        action: Option<ServerAction>,
+    },
+    /// Use this device through the server from now on, as NAME (board on USB).
+    Login {
+        /// What to call the device, e.g. `desk`.
+        name: String,
+        /// What the device calls this CLI in its list of logins (default: this
+        /// computer's name).
+        #[arg(long = "as")]
+        label: Option<String>,
+    },
     /// Restart the device (settings are saved first).
     Reboot,
     /// Restart the device into its USB boot mode, ready for `picotool load`.
     Bootsel,
+}
+
+#[derive(Subcommand)]
+enum ServerAction {
+    /// Connect to this server from now on (saved on the device; USB only).
+    Set {
+        /// `host:port` (port optional, default 7700). `none` for no server.
+        address: String,
+        /// The server's key: 64 hex digits, printed by `magicbar-server` when it starts.
+        key: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -149,6 +176,9 @@ fn run(target: &Target, command: Command) -> Result<()> {
         Command::Wifi { action: Some(WifiAction::Scan) } => wifi::scan(target),
         Command::Wifi { action: Some(WifiAction::Forget) } => wifi::forget(target),
         Command::Setup => wifi::setup(target),
+        Command::Server { action: None } => server::status(target),
+        Command::Server { action: Some(ServerAction::Set { address, key }) } => server::set(target, &address, key.as_deref()),
+        Command::Login { name, label } => server::login(target, &name, label.as_deref()),
         Command::Reboot => simple(target, Request::Reboot, "restarting"),
         Command::Bootsel => simple(target, Request::Bootsel, "restarting into USB boot mode"),
     }
@@ -184,8 +214,7 @@ fn devices() -> Result<()> {
             .filter_map(|i| u8::from_str_radix(&device.key[2 * i..2 * i + 2], 16).ok())
             .collect();
         let shown = <[u8; 32]>::try_from(key.as_slice()).map(|k| fingerprint(&k).to_string()).unwrap_or("?".into());
-        let server = device.server.as_deref().unwrap_or("default server");
-        println!("{name:<9} key {shown}  via {server}");
+        println!("{name:<9} key {shown}  via {}", device.server);
     }
     if known.devices.is_empty() {
         println!("\n(no devices reached through a server yet)");

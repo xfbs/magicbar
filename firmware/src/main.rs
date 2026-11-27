@@ -18,7 +18,6 @@ use embassy_rp::flash::{Blocking, Flash};
 use embassy_rp::dma;
 use embassy_rp::peripherals::{DMA_CH3, PIO0, PIO1, TRNG, USB};
 use embassy_rp::trng::{self, Trng};
-use embassy_rp::Peri;
 use embassy_rp::pio::{self, Pio};
 use embassy_rp::usb::{self as rp_usb, Driver};
 use embassy_time::{Duration, Instant, Ticker};
@@ -32,7 +31,8 @@ use magicbar_core::apps::{
 use magicbar_core::input::{Button, Buttons};
 use magicbar_core::net::{Credentials, Password, Ssid};
 use magicbar_core::identity::{self, PublicKey};
-use magicbar_core::persist::{DEVICE_KEY, Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY};
+use magicbar_core::persist::{DEVICE_KEY, SERVER_KEY, Saver, Store, Stored, TIME_KEY, WIFI_KEY, ZONE_KEY};
+use magicbar_core::net::ServerConfig;
 use magicbar_core::zone::{TimeZone, ZoneText};
 
 use crate::config::After;
@@ -43,6 +43,8 @@ use pico_graphics::PenRgb888;
 mod config;
 mod logbuf;
 mod ntp;
+mod rng;
+mod server;
 mod usb;
 mod wifi;
 
@@ -127,11 +129,11 @@ fn set_clock_from_build_time<const N: usize>(manager: &mut Manager<'_, N>) {
     info!("clock set to build time, zone {:?}", clock.zone().text());
 }
 
-/// The device's public key: its secret half is loaded from flash, or made from the
-/// hardware random number generator on first boot and saved.
+/// The device's secret key: loaded from flash, or made from the hardware random
+/// number generator on first boot and saved.
 ///
 /// If flash can't be read, a new key is made: the old one was lost anyway.
-async fn load_or_make_device_key<F>(store: &mut Store<F>, trng: Peri<'static, TRNG>) -> PublicKey
+async fn load_or_make_device_key<F>(store: &mut Store<F>, trng: &mut Trng<'static, TRNG>) -> [u8; 32]
 where
     F: embedded_storage_async::nor_flash::NorFlash,
 {
@@ -142,7 +144,7 @@ where
                 info!("reading the device key failed ({e:?}); making a new one");
             }
             let mut secret = [0u8; 32];
-            Trng::new(trng, Irqs, trng::Config::default()).fill_bytes(&mut secret).await;
+            trng.fill_bytes(&mut secret).await;
             if let Err(e) = store.save(DEVICE_KEY, Stored::SecretKey(secret)).await {
                 info!("saving the new device key failed: {e:?}");
             }
@@ -150,7 +152,7 @@ where
             secret
         }
     };
-    identity::public_key(&secret)
+    secret
 }
 
 /// The driver's name for `button`.
@@ -213,8 +215,21 @@ async fn main(spawner: Spawner) {
     set_clock_from_build_time(&mut manager);
     let loaded = store.load(&mut manager, Instant::now().as_millis()).await;
     info!("settings loaded: {loaded:?}");
-    let device_key = load_or_make_device_key(&mut store, p.TRNG).await;
+    let mut trng = Trng::new(p.TRNG, Irqs, trng::Config::default());
+    let device_secret = load_or_make_device_key(&mut store, &mut trng).await;
+    let device_key: PublicKey = identity::public_key(&device_secret);
     info!("device key {}", magicbar_protocol::fingerprint(&device_key));
+    let mut seed = [0u8; 32];
+    trng.fill_bytes(&mut seed).await;
+    rng::seed(seed);
+
+    if let Ok(Some(Stored::Server(config))) = store.get(SERVER_KEY).await
+        && !config.address.is_empty()
+    {
+        info!("server: {}", config.address.as_str());
+        let _ = server::COMMANDS.try_send(server::Command::Configure(Some(config)));
+    }
+    let _ = server::SECRET.init(device_secret);
     match store.get(WIFI_KEY).await {
         Ok(Some(Stored::Wifi(creds))) if !creds.ssid.is_empty() => {
             info!("wifi network: {:?}", creds.ssid.as_str());
@@ -241,6 +256,7 @@ async fn main(spawner: Spawner) {
         unicorn.set_volume(manager.volume());
         let mut save_time_now = false;
         manager.set_wifi(wifi::status());
+        manager.set_server(server::status());
         ntp::ENABLED.store(manager.ntp_enabled(), core::sync::atomic::Ordering::Relaxed);
         if let Some(synced) = ntp::SYNCED.try_take()
             && manager.ntp_enabled()
@@ -260,7 +276,7 @@ async fn main(spawner: Spawner) {
         silence_finished_notes(&mut unicorn);
 
         // A request from the CLI: answer it between frames.
-        if let Ok(request) = config::REQUESTS.try_receive() {
+        if let Ok((source, request)) = config::REQUESTS.try_receive() {
             let is_secret = matches!(request, magicbar_protocol::Request::WifiSet { .. });
             // Not log reads (they'd log themselves forever), and never a password.
             if is_secret {
@@ -268,10 +284,28 @@ async fn main(spawner: Spawner) {
             } else if !matches!(request, magicbar_protocol::Request::Log { .. } | magicbar_protocol::Request::WifiScanResult(_)) {
                 info!("request {request:?}");
             }
-            let (response, after) = config::handle(request, &mut manager, now_ms, &device_key);
-            config::RESPONSES.send(response).await;
+            let (response, after) = if source == config::Source::Server && request.usb_only() {
+                // Changing the server or logins takes someone at the device.
+                (magicbar_protocol::Response::Error(magicbar_protocol::Error::BadRequest), After::Nothing)
+            } else {
+                config::handle(request, &mut manager, now_ms, &device_key)
+            };
+            match source {
+                config::Source::Usb => config::RESPONSES.send(response).await,
+                config::Source::Server => config::NET_RESPONSES.send(response).await,
+            }
             match after {
                 After::Nothing => {}
+                After::Server(config) => {
+                    let saved = config.clone().unwrap_or(ServerConfig { address: Default::default(), key: [0; 32] });
+                    if let Err(e) = store.save(SERVER_KEY, Stored::Server(saved)).await {
+                        info!("saving the server failed: {e:?}");
+                    }
+                    server::COMMANDS.send(server::Command::Configure(config)).await;
+                }
+                After::AddLogin(cli_key, name) => {
+                    server::COMMANDS.send(server::Command::AddLogin { cli_key, name }).await;
+                }
                 After::Wifi(creds) => {
                     let forgotten = Credentials { ssid: Ssid::new(), password: Password::new() };
                     if let Err(e) = store.save(WIFI_KEY, Stored::Wifi(creds.clone().unwrap_or(forgotten))).await {

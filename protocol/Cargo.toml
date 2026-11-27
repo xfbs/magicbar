@@ -5,7 +5,18 @@ edition.workspace = true
 license.workspace = true
 description = "Messages between the magicbar CLI and the device, over USB"
 
+[features]
+# The operating system's random number generator, for the CLI and server.
+host = ["rand_core/getrandom"]
+
 [dependencies]
+clatter = { version = "2.3", default-features = false, features = ["use-25519", "use-chacha20poly1305", "use-blake2"] }
 heapless = { version = "0.9", features = ["serde"] }
 postcard = { version = "1", default-features = false }
+rand_core = "0.6"
 serde = { version = "1", default-features = false, features = ["derive"] }
+
+[dev-dependencies]
+postcard = { version = "1", features = ["alloc"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+snow = "0.10"

@@ -13,14 +13,18 @@ path = "src/main.rs"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
+gethostname = "1"
 getrandom = "0.3"
 heapless = "0.9"
-magicbar-protocol = { version = "0.1.0", path = "../protocol" }
+magicbar-protocol = { version = "0.1.0", path = "../protocol", features = ["host"] }
 nusb = "0.2"
+rand_core = "0.6"
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 
 [dev-dependencies]
+magicbar-server = { path = "../server" }
 tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros"] }

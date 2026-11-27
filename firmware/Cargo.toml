@@ -36,6 +36,10 @@ cyw43-pio = "0.10"
 embassy-net = { version = "0.9", features = ["tcp", "udp", "dhcpv4", "dns", "proto-ipv4", "medium-ethernet", "dhcpv4-hostname"] }
 smoltcp = { version = "0.13", default-features = false }
 embedded-storage-async = "0.4"
+rand_core = "0.6"
+rand_chacha = { version = "0.3", default-features = false }
+embedded-io-async = "0.7"
+serde = { version = "1", default-features = false }
 
 [profile.release]
 debug = 2

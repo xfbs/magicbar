@@ -40,7 +40,7 @@ use crate::persist::{self, Key, Snapshot};
 use crate::settings::{Kind, Setting, Settings, Text, Value};
 use crate::sound::Sound;
 use crate::text::{self, Marquee};
-use crate::net::WifiStatus;
+use crate::net::{ServerStatus, WifiStatus};
 use crate::time::{DateTime, WallClock};
 use crate::{Framebuffer, HEIGHT, Rgb888, WIDTH};
 
@@ -53,15 +53,18 @@ pub struct Ctx<'c> {
     pub clock: &'c WallClock,
     /// How Wi-Fi is doing.
     pub wifi: &'c WifiStatus,
+    /// How the server connection is doing.
+    pub server: &'c ServerStatus,
 }
 
 /// Wi-Fi status for contexts made without one (tests, the simulator).
 static NO_WIFI: WifiStatus = WifiStatus::new();
+static NO_SERVER: ServerStatus = ServerStatus::new();
 
 impl<'c> Ctx<'c> {
     /// A context with no Wi-Fi status (still starting), e.g. for tests.
     pub fn new(now_ms: u64, clock: &'c WallClock) -> Self {
-        Self { now_ms, clock, wifi: &NO_WIFI }
+        Self { now_ms, clock, wifi: &NO_WIFI, server: &NO_SERVER }
     }
 }
 
@@ -299,6 +302,7 @@ pub struct Manager<'a, const N: usize> {
     swallowed: [bool; Button::ALL.len()],
     clock: WallClock,
     wifi: WifiStatus,
+    server: ServerStatus,
     /// Whether to set the clock from NTP (the firmware does the network part).
     ntp: bool,
     /// Brightness step, `MIN_BRIGHTNESS..=STEPS`.
@@ -333,6 +337,7 @@ impl<'a, const N: usize> Manager<'a, N> {
             swallowed: [false; Button::ALL.len()],
             clock: WallClock::new(),
             wifi: WifiStatus::new(),
+            server: ServerStatus::new(),
             ntp: true,
             brightness: levels::STEPS / 2,
             volume: levels::STEPS / 2,
@@ -343,7 +348,7 @@ impl<'a, const N: usize> Manager<'a, N> {
             next_alarm_sound_ms: 0,
             last_render_ms: now_ms,
         };
-        manager.apps[0].shown(&Ctx { now_ms, clock: &manager.clock, wifi: &manager.wifi });
+        manager.apps[0].shown(&Ctx { now_ms, clock: &manager.clock, wifi: &manager.wifi, server: &manager.server });
         manager
     }
 
@@ -360,6 +365,12 @@ impl<'a, const N: usize> Manager<'a, N> {
     /// Whether the clock should be set from network time (NTP). On by default.
     pub fn ntp_enabled(&self) -> bool {
         self.ntp
+    }
+
+    /// Tell apps how the server connection is doing (the firmware calls this every
+    /// frame).
+    pub fn set_server(&mut self, status: ServerStatus) {
+        self.server = status;
     }
 
     /// Tell apps how Wi-Fi is doing (the firmware calls this every frame).
@@ -592,13 +603,13 @@ impl<'a, const N: usize> Manager<'a, N> {
             && matches!(event.button, Button::A | Button::B | Button::C | Button::D | Button::Sleep)
         {
             self.last_input_ms = now_ms;
-            self.apps[r].handle(event, &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi });
+            self.apps[r].handle(event, &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server });
             if !self.apps[r].is_ringing() {
                 self.swallowed[index] = event.press != Press::Up;
                 self.current = r;
                 self.mode = Mode::App;
                 self.switch = None;
-                self.apps[r].shown(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi });
+                self.apps[r].shown(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server });
             }
             return;
         }
@@ -653,7 +664,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                 }
             }
             Mode::App if self.apps[self.current].captures_input() => {
-                self.apps[self.current].handle(event, &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi });
+                self.apps[self.current].handle(event, &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server });
             }
             Mode::App => match (event.button, event.press) {
                 // A: next app, everything moves left; B: previous, everything moves right.
@@ -665,7 +676,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                     self.mode = Mode::Menu;
                     self.menu = Menu::new();
                 }
-                _ => self.apps[self.current].handle(event, &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi }),
+                _ => self.apps[self.current].handle(event, &Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server }),
             },
         }
     }
@@ -680,7 +691,7 @@ impl<'a, const N: usize> Manager<'a, N> {
             from_right,
             from: self.last_frame.clone(),
         });
-        self.apps[self.current].shown(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi });
+        self.apps[self.current].shown(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server });
     }
 
     /// Draw the screen at `now_ms`. `buttons` is for the hold progress bar.
@@ -712,10 +723,10 @@ impl<'a, const N: usize> Manager<'a, N> {
             self.current = 0;
             self.switch = None;
             self.mode = Mode::App;
-            self.apps[0].shown(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi });
+            self.apps[0].shown(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server });
         }
 
-        let ctx = Ctx { now_ms, clock: &self.clock, wifi: &self.wifi };
+        let ctx = Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server };
         for app in self.apps.iter_mut() {
             if let Some(alert) = app.tick(&ctx) {
                 let plays = if alert.repeat { SOUND_REPEATS } else { 1 };
@@ -733,7 +744,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                     self.sound = Some(Sound::Alarm);
                     self.next_alarm_sound_ms = now_ms + ALARM_SOUND_EVERY_MS;
                 }
-                self.apps[r].render(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi }, fb);
+                self.apps[r].render(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server }, fb);
                 if self.apps[r].holds_c()
                     && let Some(progress) = buttons.hold_progress(Button::C, now_ms)
                 {
@@ -786,7 +797,7 @@ impl<'a, const N: usize> Manager<'a, N> {
                     }
                     _ => {
                         self.switch = None;
-                        self.apps[self.current].render(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi }, fb);
+                        self.apps[self.current].render(&Ctx { now_ms, clock: &self.clock, wifi: &self.wifi, server: &self.server }, fb);
                     }
                 }
                 let app = &self.apps[self.current];

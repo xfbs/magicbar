@@ -15,6 +15,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod link;
+
 /// Protocol version. Bump on any change to the types below.
 ///
 /// - 1: first version
@@ -22,7 +24,8 @@ use serde::{Deserialize, Serialize};
 /// - 3: `Log`
 /// - 4: Wi-Fi (`WifiStatus`, `WifiSet`, `WifiForget`, `WifiScan`, `WifiScanResult`)
 /// - 5: `Info::device_key`
-pub const VERSION: u16 = 5;
+/// - 6: server link (`ServerSet`, `ServerStatus`, `AddLogin`; [`link`])
+pub const VERSION: u16 = 6;
 
 /// USB vendor ID the device uses (Raspberry Pi, as for pico-sdk devices).
 pub const USB_VID: u16 = 0x2e8a;
@@ -51,6 +54,8 @@ pub type Text = heapless::String<128>;
 pub type Zone = heapless::String<48>;
 /// A Wi-Fi network name.
 pub type Ssid = heapless::String<32>;
+/// A server address: `host:port` (port optional: [`link::PORT`]).
+pub type Address = heapless::String<64>;
 /// A Wi-Fi passphrase (8..=63 characters, or empty for an open network).
 pub type Password = heapless::String<64>;
 
@@ -105,6 +110,25 @@ pub enum Request {
     WifiScan,
     /// Network `n` found by the last scan.
     WifiScanResult(u8),
+    /// Connect to this server from now on (saved). An empty address: no server.
+    /// Only over USB.
+    ServerSet {
+        /// `host:port`.
+        address: Address,
+        /// The server's public key: the device only talks to a server that has it.
+        key: [u8; 32],
+    },
+    /// Which server, and how the connection is doing. Answered with
+    /// [`Response::Server`].
+    ServerStatus,
+    /// Let this CLI use the device through the server: the device tells the server
+    /// over its own connection. Only over USB (physical access is the proof).
+    AddLogin {
+        /// The CLI's public key.
+        cli_key: [u8; 32],
+        /// What to call it in the list of logins.
+        name: Name,
+    },
     /// Restart (saves pending settings first). Answered before restarting.
     Reboot,
     /// Restart into the boot ROM's USB mode, for flashing. Answered before restarting.
@@ -130,6 +154,8 @@ pub enum Response {
     },
     /// Answer to [`Request::WifiStatus`].
     Wifi(WifiInfo),
+    /// Answer to [`Request::ServerStatus`].
+    Server(ServerInfo),
     /// Answer to [`Request::WifiScanResult`].
     ScanResult {
         /// Whether the scan has finished (results may still be coming in if not).
@@ -173,6 +199,30 @@ pub fn fingerprint(key: &[u8; 32]) -> heapless::String<9> {
         let _ = core::fmt::write(&mut out, format_args!("{b:02x}"));
     }
     out
+}
+
+/// The server connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo {
+    /// Where (empty: no server set).
+    pub address: Address,
+    /// The server's public key, as set.
+    pub key: [u8; 32],
+    /// How it's going.
+    pub state: LinkState,
+}
+
+/// How a connection is doing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LinkState {
+    /// Not set up, or waiting for Wi-Fi.
+    Off,
+    /// Connecting.
+    Connecting,
+    /// Connected and checked.
+    Connected,
+    /// The last attempt failed (why); trying again after a pause.
+    Retrying(heapless::String<24>),
 }
 
 /// How Wi-Fi is doing.
@@ -296,6 +346,16 @@ pub enum Error {
     /// Wi-Fi credentials that can't work (no name, or a passphrase that isn't 8..=63
     /// characters).
     InvalidCredentials,
+    /// Needs a server connection, and there isn't one right now.
+    NotConnected,
+}
+
+impl Request {
+    /// Requests that only make sense from someone at the device: the server refuses to
+    /// pass them on.
+    pub fn usb_only(&self) -> bool {
+        matches!(self, Request::ServerSet { .. } | Request::AddLogin { .. } | Request::Bootsel)
+    }
 }
 
 /// Encode `message` into `buf` (COBS, ending in `0`), returning the bytes to send.

@@ -2,7 +2,9 @@
 //! (which owns the manager), and the response goes back.
 //!
 //! ```text
-//! USB task ──REQUESTS──► main loop: handle(manager) ──RESPONSES──► USB task
+//! USB task ────┐                                      ┌─► RESPONSES ─────► USB task
+//!              ├─REQUESTS─► main loop: handle(manager) ┤
+//! server task ─┘                                      └─► NET_RESPONSES ─► server task
 //! ```
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -10,24 +12,40 @@ use embassy_sync::channel::Channel;
 use magicbar_core::app::{Manager, SetError};
 use magicbar_core::settings::{Kind as CoreKind, Value as CoreValue};
 use magicbar_core::Rgb888;
-use magicbar_core::net::{self as net, Credentials};
+use magicbar_core::net::{self as net, Credentials, ServerConfig, ServerState};
 use magicbar_core::zone::TimeZone;
 use magicbar_protocol::{
-    Error, Info, Kind, Label, Name, Network, Request, Response, SettingInfo, VERSION, Value, WifiInfo, WifiState, Zone,
+    Address, Error, Info, Kind, Label, LinkState, Name, Network, Request, Response, ServerInfo, SettingInfo, VERSION,
+    Value, WifiInfo, WifiState, Zone,
 };
 
 use crate::wifi;
 
-/// Requests from the USB task, waiting for the main loop.
-pub static REQUESTS: Channel<CriticalSectionRawMutex, Request, 1> = Channel::new();
-/// Responses from the main loop, for the USB task to send.
+/// Where a request came from (and so where its answer goes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Someone at the device.
+    Usb,
+    /// The server (passing on a logged-in CLI's request, or its own).
+    Server,
+}
+
+/// Requests waiting for the main loop.
+pub static REQUESTS: Channel<CriticalSectionRawMutex, (Source, Request), 2> = Channel::new();
+/// Answers for the USB task.
 pub static RESPONSES: Channel<CriticalSectionRawMutex, Response, 1> = Channel::new();
+/// Answers for the server task.
+pub static NET_RESPONSES: Channel<CriticalSectionRawMutex, Response, 1> = Channel::new();
 
 /// Something to do after the response has gone out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum After {
     /// Save this Wi-Fi network (`None`: forget it) and tell the Wi-Fi task.
     Wifi(Option<Credentials>),
+    /// Save this server (`None`: none) and tell the server task.
+    Server(Option<ServerConfig>),
+    /// Tell the server this CLI may use the device.
+    AddLogin([u8; 32], magicbar_protocol::Name),
     /// Nothing.
     Nothing,
     /// Save the time now (it was just set).
@@ -124,6 +142,34 @@ pub fn handle<const N: usize>(
                 secured: f.secured,
             });
             (Response::ScanResult { done, network }, After::Nothing)
+        }
+        Request::ServerSet { address, key } => {
+            let config = (!address.is_empty()).then(|| ServerConfig {
+                address: net::Address::try_from(address.as_str()).unwrap_or_default(),
+                key,
+            });
+            (Response::Done, After::Server(config))
+        }
+        Request::ServerStatus => {
+            let status = crate::server::status();
+            let info = ServerInfo {
+                address: Address::try_from(status.address.as_str()).unwrap_or_default(),
+                key: crate::server::config().map_or([0; 32], |c| c.key),
+                state: match status.state {
+                    ServerState::Off => LinkState::Off,
+                    ServerState::Connecting => LinkState::Connecting,
+                    ServerState::Connected => LinkState::Connected,
+                    ServerState::Retrying { reason } => LinkState::Retrying(reason),
+                },
+            };
+            (Response::Server(info), After::Nothing)
+        }
+        Request::AddLogin { cli_key, name } => {
+            if crate::server::status().state == ServerState::Connected {
+                (Response::Done, After::AddLogin(cli_key, name))
+            } else {
+                (Response::Error(Error::NotConnected), After::Nothing)
+            }
         }
         Request::Reboot => (Response::Done, After::Reboot),
         Request::Bootsel => (Response::Done, After::Bootsel),

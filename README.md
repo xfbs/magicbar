@@ -24,14 +24,14 @@ magicbar settings                     # all settings
 magicbar settings alarm time 06:45    # change one
 magicbar time sync                    # set the clock from this computer
 magicbar notify "build failed" --color red
-magicbar logs                         # follow the device log
+magicbar logs                         # device log since boot, then follow
 ```
 
 - **Flashing:** a running board with this firmware (or the
   galactic-unicorn-oxide demo) reboots into BOOTSEL by itself. Otherwise hold
 BOOTSEL while plugging in
-- **Logs:** USB serial, e.g. `screen /dev/cu.usbmodem* 115200` (quit with
-  `Ctrl-A K`)
+- **Logs:** `magicbar logs` (from boot, then live), or live only on the USB
+  serial port, e.g. `screen /dev/cu.usbmodem* 115200` (quit with `Ctrl-A K`)
 
 ## Controls
 

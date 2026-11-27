@@ -2,13 +2,14 @@
 
 mod device;
 mod parse;
+mod zone;
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use magicbar_protocol::{Error, Kind, Label, Name, Request, Response, SettingInfo, Text};
+use magicbar_protocol::{Error, Kind, Label, Name, Request, Response, SettingInfo, Text, Zone};
 
 use crate::device::Device;
 
@@ -48,8 +49,12 @@ enum Command {
         #[arg(long, default_value = "yellow")]
         color: String,
     },
-    /// Follow the device's log (Ctrl-C to stop).
-    Logs,
+    /// The device's log since boot, then new lines as they come (Ctrl-C to stop).
+    Logs {
+        /// Print what's there and stop.
+        #[arg(long)]
+        no_follow: bool,
+    },
     /// Restart the device (settings are saved first).
     Reboot,
     /// Restart the device into its USB boot mode, ready for `picotool load`.
@@ -58,8 +63,13 @@ enum Command {
 
 #[derive(Subcommand)]
 enum TimeAction {
-    /// Set the device's clock and time zone from this computer.
-    Sync,
+    /// Set the device's clock and time zone (with daylight saving) from this computer.
+    Sync {
+        /// Use this zone instead: a name (`Europe/London`) or a POSIX TZ string
+        /// (`GMT0BST,M3.5.0/1,M10.5.0`).
+        #[arg(long)]
+        zone: Option<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -67,9 +77,9 @@ fn main() -> Result<()> {
         Command::Info => info(),
         Command::Settings { app, label, value } => settings(app, label, value),
         Command::Time { action: None } => time(),
-        Command::Time { action: Some(TimeAction::Sync) } => time_sync(),
+        Command::Time { action: Some(TimeAction::Sync { zone }) } => time_sync(zone.as_deref()),
         Command::Notify { text, color } => notify(&text, &color),
-        Command::Logs => logs(),
+        Command::Logs { no_follow } => logs(!no_follow),
         Command::Reboot => simple(Request::Reboot, "restarting"),
         Command::Bootsel => simple(Request::Bootsel, "restarting into USB boot mode"),
     }
@@ -84,7 +94,12 @@ fn info() -> Result<()> {
     println!("protocol  {}", info.protocol);
     println!("uptime    {}", parse::duration(Duration::from_millis(info.uptime_ms)));
     println!("time      {}", parse::device_time(info.unix_ms, info.utc_offset_min));
+    println!("zone      {}", zone_shown(&info.zone));
     Ok(())
+}
+
+fn zone_shown(zone: &str) -> &str {
+    if zone.is_empty() { "UTC" } else { zone }
 }
 
 /// Every setting on the device, in order.
@@ -164,7 +179,7 @@ fn time() -> Result<()> {
     let Response::Info(info) = device.request(&Request::Info)? else {
         bail!("unexpected answer");
     };
-    println!("device    {}", parse::device_time(info.unix_ms, info.utc_offset_min));
+    println!("device    {}  ({})", parse::device_time(info.unix_ms, info.utc_offset_min), zone_shown(&info.zone));
     let local = chrono::Local::now();
     println!("here      {}", local.format("%Y-%m-%d %H:%M:%S %:z"));
     if let Some(ms) = info.unix_ms {
@@ -174,17 +189,30 @@ fn time() -> Result<()> {
     Ok(())
 }
 
-fn time_sync() -> Result<()> {
-    let mut device = Device::open()?;
-    let local = chrono::Local::now();
-    let request = Request::SetTime {
-        unix_ms: local.timestamp_millis(),
-        utc_offset_min: local.offset().local_minus_utc() / 60,
+fn time_sync(zone: Option<&str>) -> Result<()> {
+    let tz = match zone {
+        Some(z) => zone::lookup(z)?,
+        None => zone::local().unwrap_or_else(|| {
+            // No zone file: today's offset, without daylight saving.
+            let offset = chrono::Local::now().offset().local_minus_utc() / 60;
+            eprintln!("couldn't read this computer's time zone rule; using a fixed offset");
+            zone::fixed(offset)
+        }),
     };
+    let zone = Zone::try_from(tz.as_str()).map_err(|_| anyhow::anyhow!("time zone string too long: {tz}"))?;
+
+    let mut device = Device::open()?;
+    let now = chrono::Utc::now();
+    let request = Request::SetTime { unix_ms: now.timestamp_millis(), zone };
     match device.request(&request)? {
-        Response::Done => println!("set to {}", local.format("%Y-%m-%d %H:%M:%S %:z")),
+        Response::Done => {}
+        Response::Error(Error::InvalidZone) => bail!("the device didn't accept the time zone {tz:?}"),
         other => bail!("unexpected answer: {other:?}"),
     }
+    let Response::Info(info) = device.request(&Request::Info)? else {
+        bail!("unexpected answer");
+    };
+    println!("set to {}  ({tz})", parse::device_time(info.unix_ms, info.utc_offset_min));
     Ok(())
 }
 
@@ -203,35 +231,62 @@ fn simple(request: Request, done: &str) -> Result<()> {
     Ok(())
 }
 
-/// Stream the device's USB serial log to stdout.
-fn logs() -> Result<()> {
-    let port = serialport::available_ports()
-        .context("listing serial ports")?
-        .into_iter()
-        .filter(|p| {
-            matches!(&p.port_type, serialport::SerialPortType::UsbPort(usb)
-                if usb.vid == magicbar_protocol::USB_VID && usb.pid == magicbar_protocol::USB_PID)
-        })
-        // macOS lists each port as tty.* and cu.*; cu.* is the one to open.
-        .min_by_key(|p| !p.port_name.contains("/cu."))
-        .context("no magicbar log port found: is it plugged in?")?;
-    eprintln!("following {} (Ctrl-C to stop)", port.port_name);
-
-    let mut serial = serialport::new(&port.port_name, 115_200)
-        .timeout(Duration::from_millis(500))
-        .open()
-        .with_context(|| format!("opening {}", port.port_name))?;
-    let mut buf = [0u8; 256];
+/// Print the device's log since boot (as much as it keeps), then follow it.
+fn logs(follow: bool) -> Result<()> {
+    let mut device = Device::open()?;
+    let mut position = 0u64;
     let stdout = std::io::stdout();
     loop {
-        match serial.read(&mut buf) {
-            Ok(n) => {
-                let mut out = stdout.lock();
-                out.write_all(&buf[..n])?;
-                out.flush()?;
+        let response = match device.request(&Request::Log { from: position }) {
+            Ok(r) => r,
+            Err(_) if follow => {
+                // Unplugged or restarting: wait for it to come back.
+                eprintln!("(device went away, waiting…)");
+                device = reconnect();
+                eprintln!("(back)");
+                continue;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
-            Err(e) => return Err(e).context("the device went away"),
+            Err(e) => return Err(e),
+        };
+        let Response::Log { start, data, end } = response else {
+            bail!("unexpected answer: {response:?}");
+        };
+        if end < position {
+            eprintln!("(device restarted)");
+            position = 0;
+            continue;
+        }
+        let mut bytes = &data[..];
+        if start > position {
+            // The beginning was overwritten: skip the partial line we landed in.
+            if position > 0 {
+                eprintln!("(some lines were lost)");
+            }
+            if let Some(newline) = bytes.iter().position(|&b| b == b'\n') {
+                bytes = &bytes[newline + 1..];
+            }
+        }
+        {
+            let mut out = stdout.lock();
+            out.write_all(bytes)?;
+            out.flush()?;
+        }
+        position = start + data.len() as u64;
+        if position >= end {
+            if !follow {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// Wait until the device can be opened again.
+fn reconnect() -> Device {
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        if let Ok(device) = Device::open() {
+            return device;
         }
     }
 }

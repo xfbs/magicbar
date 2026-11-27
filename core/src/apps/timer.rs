@@ -200,7 +200,7 @@ mod tests {
     use super::*;
     use crate::time::WallClock;
 
-    const CLOCK: WallClock = WallClock::new();
+    static CLOCK: WallClock = WallClock::new();
 
     fn ctx(now_ms: u64) -> Ctx<'static> {
         Ctx { now_ms, clock: &CLOCK }

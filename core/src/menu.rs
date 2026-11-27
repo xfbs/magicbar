@@ -90,7 +90,7 @@ impl Settings for System<'_> {
         match index {
             0 => Value::Time { hour: t.hour, minute: t.minute },
             1 => Value::Date { year: t.year, month: t.month, day: t.day },
-            _ => Value::Number(self.clock.utc_offset_min()),
+            _ => Value::Number(self.clock.utc_offset_min(self.now_ms)),
         }
     }
 
@@ -105,7 +105,8 @@ impl Settings for System<'_> {
                 (t.year, t.month, t.day) = (year, month, day);
                 self.clock.set_local(self.now_ms, &t);
             }
-            // Keeps the moment in time; only the local reading changes.
+            // Keeps the moment in time; only the local reading changes. A fixed offset:
+            // this drops any daylight-saving rule (`magicbar time sync` sets one).
             Value::Number(minutes) if index == 2 => self.clock.set_utc_offset_min(minutes),
             _ => {}
         }

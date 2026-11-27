@@ -1,6 +1,6 @@
 // Adapted from galactic-unicorn-oxide (MIT), src/usb.rs at 7979dca.
-//! USB device: a CDC-ACM serial port for logs, picotool's reset interface, and the
-//! config interface the `magicbar` CLI talks to.
+//! USB device: a CDC-ACM serial port showing the log live, picotool's reset
+//! interface, and the config interface the `magicbar` CLI talks to.
 //!
 //! The reset interface lets `picotool reboot -f -u` (and so `cargo run`) drop a
 //! running board into BOOTSEL without touching the button.
@@ -12,7 +12,8 @@ use embassy_usb::driver::{Endpoint as _, EndpointIn as _, EndpointOut as _};
 use magicbar_protocol as protocol;
 
 use crate::config::{REQUESTS, RESPONSES};
-use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
+use crate::logbuf;
+use embassy_usb::class::cdc_acm::{CdcAcmClass, Sender, State};
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embassy_usb::types::InterfaceNumber;
 use embassy_usb::{Builder, Config, Handler};
@@ -118,8 +119,8 @@ pub async fn run(driver: Driver<'static, USB>) -> ! {
     drop(function);
 
     let mut device = builder.build();
-    let log = embassy_usb_logger::with_class!(1024, log::LevelFilter::Info, class);
-    join3(device.run(), log, serve(from_host, to_host)).await;
+    let (log_sender, _log_receiver) = class.split();
+    join3(device.run(), forward_log(log_sender), serve(from_host, to_host)).await;
     unreachable!()
 }
 
@@ -170,5 +171,26 @@ async fn send(to_host: &mut Endpoint<'static, USB, In>, response: &protocol::Res
     // Framing is by the final 0, so no zero-length packet is needed.
     if to_host.write_transfer(bytes, false).await.is_err() {
         log::warn!("sending a response failed (unplugged?)");
+    }
+}
+
+/// Show new log lines on the serial port while something has it open. History is
+/// for `magicbar logs`; the serial port starts from when it was opened.
+async fn forward_log(mut sender: Sender<'static, Driver<'static, USB>>) -> ! {
+    loop {
+        sender.wait_connection().await;
+        let mut position = logbuf::end();
+        loop {
+            let mut packet = [0u8; 64];
+            let chunk = logbuf::read(position, &mut packet);
+            if chunk.len == 0 {
+                logbuf::NEW_LINES.wait().await;
+                continue;
+            }
+            if sender.write_packet(&packet[..chunk.len]).await.is_err() {
+                break; // closed: wait for the next connection
+            }
+            position = chunk.start + chunk.len as u64;
+        }
     }
 }

@@ -4,8 +4,9 @@
 //! maps to real time once something sets it (build time, CLI, server), and turns it
 //! into a local [`DateTime`].
 //!
-//! Time zones are a fixed UTC offset for now. Daylight saving (POSIX TZ strings) comes
-//! later; see `PLAN.md`.
+//! Time zones, with daylight saving, are POSIX TZ strings: see [`crate::zone`].
+
+use crate::zone::TimeZone;
 
 /// Milliseconds in a day.
 const DAY_MS: i64 = 86_400_000;
@@ -112,12 +113,11 @@ impl DateTime {
 }
 
 /// Maps time since boot to real time, once something has told it the time.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WallClock {
     /// Unix time in ms at boot (`now_ms = 0`), once known.
     unix_ms_at_boot: Option<i64>,
-    /// Local time minus UTC, in minutes.
-    utc_offset_min: i32,
+    zone: TimeZone,
 }
 
 impl WallClock {
@@ -125,7 +125,7 @@ impl WallClock {
     pub const fn new() -> Self {
         Self {
             unix_ms_at_boot: None,
-            utc_offset_min: 0,
+            zone: TimeZone::utc(),
         }
     }
 
@@ -135,9 +135,16 @@ impl WallClock {
     }
 
     /// It is `local` (local time, in this clock's time zone) now, `now_ms` after boot.
+    ///
+    /// Around a daylight-saving change a local time can be ambiguous (the hour that
+    /// repeats) or missing (the hour that's skipped); either way this picks a nearby
+    /// reading, which is fine for setting a clock by hand.
     pub fn set_local(&mut self, now_ms: u64, local: &DateTime) {
-        let unix_ms = local.to_unix_ms() - i64::from(self.utc_offset_min) * 60_000;
-        self.set(now_ms, unix_ms);
+        let as_utc_s = local.to_unix_ms().div_euclid(1000);
+        // Guess with the offset at "local read as UTC", then correct once.
+        let guess_s = as_utc_s - i64::from(self.zone.offset_s_at(as_utc_s));
+        let offset_s = self.zone.offset_s_at(guess_s);
+        self.set(now_ms, local.to_unix_ms() - i64::from(offset_s) * 1000);
     }
 
     /// Whether the time has been set.
@@ -145,14 +152,28 @@ impl WallClock {
         self.unix_ms_at_boot.is_some()
     }
 
-    /// Set the time zone as a fixed offset from UTC, in minutes (e.g. 60 for CET).
-    pub fn set_utc_offset_min(&mut self, minutes: i32) {
-        self.utc_offset_min = minutes;
+    /// The time zone.
+    pub fn zone(&self) -> &TimeZone {
+        &self.zone
     }
 
-    /// The time zone's offset from UTC, in minutes.
-    pub fn utc_offset_min(&self) -> i32 {
-        self.utc_offset_min
+    /// Use `zone`, e.g. with daylight saving. Keeps the moment in time; only the
+    /// local reading changes.
+    pub fn set_zone(&mut self, zone: TimeZone) {
+        self.zone = zone;
+    }
+
+    /// Set the time zone to a fixed offset from UTC, in minutes (e.g. 60 for CET),
+    /// with no daylight saving.
+    pub fn set_utc_offset_min(&mut self, minutes: i32) {
+        self.zone = TimeZone::fixed(minutes);
+    }
+
+    /// Offset from UTC at `now_ms` after boot, in minutes (it changes with daylight
+    /// saving). The zone's winter offset while the clock isn't set.
+    pub fn utc_offset_min(&self, now_ms: u64) -> i32 {
+        let unix_s = self.unix_ms(now_ms).map_or(0, |ms| ms.div_euclid(1000));
+        self.zone.offset_s_at(unix_s) / 60
     }
 
     /// Unix time in ms at `now_ms` after boot, if set.
@@ -163,7 +184,8 @@ impl WallClock {
     /// Local date and time at `now_ms` after boot, if set.
     pub fn local(&self, now_ms: u64) -> Option<DateTime> {
         let unix = self.unix_ms(now_ms)?;
-        Some(DateTime::from_unix_ms(unix + i64::from(self.utc_offset_min) * 60_000))
+        let offset_s = self.zone.offset_s_at(unix.div_euclid(1000));
+        Some(DateTime::from_unix_ms(unix + i64::from(offset_s) * 1000))
     }
 }
 
@@ -238,6 +260,30 @@ mod tests {
         let back = clock.local(1000).unwrap();
         assert_eq!((back.hour, back.minute, back.day), (9, 30, 26));
         assert_eq!(clock.unix_ms(1000).unwrap(), local.to_unix_ms() - 3_600_000, "UTC is an hour behind");
+    }
+
+    #[test]
+    fn local_time_follows_daylight_saving() {
+        let mut clock = WallClock::new();
+        clock.set_zone(TimeZone::parse("CET-1CEST,M3.5.0,M10.5.0/3").unwrap());
+        // 2026-03-29 00:59:59 UTC, one second before clocks go forward.
+        clock.set(0, 1_774_745_999_000);
+        let before = clock.local(0).unwrap();
+        let after = clock.local(1000).unwrap();
+        assert_eq!((before.hour, before.minute, before.second), (1, 59, 59));
+        assert_eq!((after.hour, after.minute, after.second), (3, 0, 0), "02:00 → 03:00");
+        assert_eq!(clock.utc_offset_min(1000), 120);
+    }
+
+    #[test]
+    fn set_local_in_summer() {
+        let mut clock = WallClock::new();
+        clock.set_zone(TimeZone::parse("CET-1CEST,M3.5.0,M10.5.0/3").unwrap());
+        let july = DateTime { year: 2026, month: 7, day: 1, hour: 12, minute: 0, second: 0, weekday: 2 };
+        clock.set_local(0, &july);
+        assert_eq!(clock.unix_ms(0), Some(july.to_unix_ms() - 2 * 3_600_000), "UTC+2 in July");
+        let back = clock.local(0).unwrap();
+        assert_eq!((back.hour, back.minute), (12, 0));
     }
 
     #[test]

@@ -348,7 +348,7 @@ impl<'a, const N: usize> Manager<'a, N> {
     }
 
     /// Everything to keep across reboots: each app's settings (under `APP/LABEL`),
-    /// then the time zone, brightness and volume (under `SYS/…`). The time itself is
+    /// then brightness and volume (under `SYS/…`). The time and the time zone are
     /// saved separately (see [`persist`]).
     pub fn snapshot(&mut self) -> Snapshot {
         let mut out = Snapshot::new();
@@ -361,8 +361,8 @@ impl<'a, const N: usize> Manager<'a, N> {
                 }
             }
         }
+        // The time zone is saved separately, as text (see `persist::ZONE_KEY`).
         for (name, value) in [
-            ("UTC", self.clock.utc_offset_min()),
             ("BRIGHT", self.brightness.into()),
             ("VOLUME", self.volume.into()),
         ] {
@@ -423,7 +423,7 @@ impl<'a, const N: usize> Manager<'a, N> {
         }
         let &(_, setting) = SYSTEM_SETTINGS.get(n)?;
         let value = Value::Number(match setting.label {
-            "UTC" => self.clock.utc_offset_min(),
+            "UTC" => self.clock.utc_offset_min(self.last_render_ms),
             "BRIGHT" => self.brightness.into(),
             _ => self.volume.into(),
         });
@@ -1179,7 +1179,7 @@ mod tests {
         assert_eq!(m.set_entry("system", "volume", Value::Number(3)), Ok(()));
         assert_eq!(m.volume(), 3.0 / f32::from(levels::STEPS));
         assert_eq!(m.set_entry("system", "utc", Value::Number(330)), Ok(()));
-        assert_eq!(m.clock().utc_offset_min(), 330);
+        assert_eq!(m.clock().utc_offset_min(0), 330);
     }
 
     #[test]

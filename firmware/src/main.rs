@@ -25,7 +25,8 @@ use log::info;
 use magicbar_core::app::Manager;
 use magicbar_core::apps::{alarm::Alarm, clock::Clock, life::Life, status::Status, timer::Timer};
 use magicbar_core::input::{Button, Buttons};
-use magicbar_core::persist::{Saver, Store, Stored, TIME_KEY};
+use magicbar_core::persist::{Saver, Store, Stored, TIME_KEY, ZONE_KEY};
+use magicbar_core::zone::{TimeZone, ZoneText};
 
 use crate::config::After;
 use magicbar_core::sound::{Play, Player};
@@ -34,6 +35,7 @@ use panic_halt as _;
 use pico_graphics::PenRgb888;
 
 mod config;
+mod logbuf;
 mod usb;
 
 bind_interrupts!(struct Irqs {
@@ -67,8 +69,10 @@ const FLASH_SIZE: usize = 2 * 1024 * 1024;
 /// `memory.x`.
 const STORAGE: Range<u32> = (FLASH_SIZE - 64 * 1024) as u32..FLASH_SIZE as u32;
 
-/// When this firmware was built (ms since 1970), and the build machine's time zone.
+/// When this firmware was built (ms since 1970), and the build machine's time zone:
+/// its TZ string (with daylight saving) if `build.rs` found one, and its offset then.
 const BUILD_UNIX_MS: &str = env!("MAGICBAR_BUILD_UNIX_MS");
+const BUILD_TZ: &str = env!("MAGICBAR_BUILD_TZ");
 const BUILD_UTC_OFFSET_MIN: &str = env!("MAGICBAR_BUILD_UTC_OFFSET_MIN");
 
 /// Start the clock at the build time, until the CLI or server can set it.
@@ -76,13 +80,16 @@ const BUILD_UTC_OFFSET_MIN: &str = env!("MAGICBAR_BUILD_UTC_OFFSET_MIN");
 /// Runs slow by however long flashing took, and is wrong after every later reboot
 /// by however long the board has been unplugged.
 fn set_clock_from_build_time<const N: usize>(manager: &mut Manager<'_, N>) {
-    let (Ok(unix_ms), Ok(offset)) = (BUILD_UNIX_MS.parse::<i64>(), BUILD_UTC_OFFSET_MIN.parse::<i32>()) else {
+    let Ok(unix_ms) = BUILD_UNIX_MS.parse::<i64>() else {
         return;
     };
     let clock = manager.clock_mut();
     clock.set(Instant::now().as_millis(), unix_ms);
-    clock.set_utc_offset_min(offset);
-    info!("clock set to build time, UTC{offset:+} min");
+    match TimeZone::parse(BUILD_TZ) {
+        Ok(zone) => clock.set_zone(zone),
+        Err(_) => clock.set_utc_offset_min(BUILD_UTC_OFFSET_MIN.parse().unwrap_or(0)),
+    }
+    info!("clock set to build time, zone {:?}", clock.zone().text());
 }
 
 /// The driver's name for `button`.
@@ -103,6 +110,7 @@ fn pin_for(button: Button) -> galactic_unicorn::Button {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
+    logbuf::init();
     let p = embassy_rp::init(Default::default());
     spawner.spawn(usb_task(Driver::new(p.USB, Irqs)).unwrap());
 
@@ -157,7 +165,9 @@ async fn main(spawner: Spawner) {
         // A request from the CLI: answer it between frames.
         let mut save_time_now = false;
         if let Ok(request) = config::REQUESTS.try_receive() {
-            info!("request {request:?}");
+            if !matches!(request, magicbar_protocol::Request::Log { .. }) {
+                info!("request {request:?}"); // not log reads: they'd log themselves forever
+            }
             let (response, after) = config::handle(request, &mut manager, now_ms);
             config::RESPONSES.send(response).await;
             match after {
@@ -175,6 +185,11 @@ async fn main(spawner: Spawner) {
             if let Some(unix_ms) = manager.clock().unix_ms(now_ms) {
                 let _ = store.save(TIME_KEY, Stored::UnixMs(unix_ms)).await;
             }
+            if saver.zone_due(manager.clock().zone())
+                && let Ok(text) = ZoneText::try_from(manager.clock().zone().text())
+            {
+                let _ = store.save(ZONE_KEY, Stored::Zone(text)).await;
+            }
             match kind {
                 After::Bootsel => embassy_rp::rom_data::reset_to_usb_boot(0, 0),
                 _ => cortex_m::peripheral::SCB::sys_reset(),
@@ -186,6 +201,12 @@ async fn main(spawner: Spawner) {
             if let Err(e) = store.save(key, Stored::Setting(value)).await {
                 info!("saving setting {key:#x} failed: {e:?}");
             }
+        }
+        if saver.zone_due(manager.clock().zone())
+            && let Ok(text) = ZoneText::try_from(manager.clock().zone().text())
+            && let Err(e) = store.save(ZONE_KEY, Stored::Zone(text)).await
+        {
+            info!("saving the time zone failed: {e:?}");
         }
         if (saver.time_due(now_ms) || save_time_now)
             && let Some(unix_ms) = manager.clock().unix_ms(now_ms)

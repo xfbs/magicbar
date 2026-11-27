@@ -11,7 +11,7 @@
 //! - [`app`]: the `App` trait, and the manager (switching, menu, notifications)
 //! - [`apps`]: the built-in apps
 //! - [`settings`], [`menu`]: what apps let you change, and the menu that changes it
-//! - [`time`]: wall clock and calendar
+//! - [`time`], [`zone`]: wall clock, calendar, time zones with daylight saving
 //! - [`persist`]: saving settings across reboots
 //! - [`scene`], [`text`]: drawing helpers
 #![cfg_attr(not(test), no_std)]
@@ -21,6 +21,7 @@ pub mod apps;
 mod framebuffer;
 pub mod input;
 pub mod levels;
+pub mod logring;
 pub mod menu;
 pub mod persist;
 pub mod scene;
@@ -28,6 +29,7 @@ pub mod settings;
 pub mod sound;
 pub mod text;
 pub mod time;
+pub mod zone;
 
 pub use embedded_graphics::pixelcolor::{Rgb888, RgbColor};
 pub use framebuffer::Framebuffer;

@@ -1,7 +1,8 @@
 //! Keeping settings across reboots.
 //!
-//! - **What:** every app setting (as listed for the menu), plus the time zone,
-//!   brightness and volume ([`Manager::snapshot`]), and the last known time
+//! - **What:** every app setting (as listed for the menu), plus brightness and
+//!   volume ([`Manager::snapshot`]); the time zone, as its TZ string; and the last
+//!   known time
 //! - **Keys:** a hash of `APP/LABEL` (e.g. `ALARM/TIME`), or `SYS/…` for the system.
 //!   Renaming an app or a label loses that setting (it goes back to its default)
 //! - **When:** [`Saver`] writes only what changed, once nothing has changed for
@@ -19,6 +20,7 @@ use sequential_storage::map::{MapConfig, MapStorage, SerializationError, Value a
 
 use crate::app::Manager;
 use crate::settings::Value;
+use crate::zone::{TimeZone, ZoneText};
 
 /// A storage key: a hash of `scope/name`.
 pub type Key = u32;
@@ -51,14 +53,21 @@ pub const fn key(scope: &str, name: &str) -> Key {
 
 /// Where the last known time is kept.
 pub const TIME_KEY: Key = key("SYS", "UNIX_MS");
+/// Where the time zone is kept, as its TZ string.
+pub const ZONE_KEY: Key = key("SYS", "ZONE");
+/// Where a fixed UTC offset was kept before time zones had daylight saving. Only
+/// read, so settings saved then still load.
+const OLD_UTC_KEY: Key = key("SYS", "UTC");
 
 /// What is stored under a key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stored {
     /// A setting.
     Setting(Value),
     /// Milliseconds since 1970.
     UnixMs(i64),
+    /// A time zone's TZ string.
+    Zone(ZoneText),
 }
 
 // Tags for the stored bytes. Never reuse a number: old flash contents would be misread.
@@ -68,25 +77,30 @@ const TAG_NUMBER: u8 = 2;
 const TAG_TIME: u8 = 3;
 const TAG_DATE: u8 = 4;
 const TAG_UNIX_MS: u8 = 16;
+const TAG_ZONE: u8 = 17;
 
 impl<'a> StoredValue<'a> for Stored {
     fn serialize_into(&self, buffer: &mut [u8]) -> Result<usize, SerializationError> {
-        let mut bytes = heapless::Vec::<u8, 9>::new();
+        let mut bytes = heapless::Vec::<u8, { 2 + crate::zone::MAX_LEN }>::new();
         let mut put = |b: &[u8]| bytes.extend_from_slice(b).map_err(|_| SerializationError::InvalidData);
-        match *self {
-            Stored::Setting(Value::Toggle(on)) => put(&[TAG_TOGGLE, on.into()])?,
-            Stored::Setting(Value::Choice(i)) => put(&[TAG_CHOICE, i.min(255) as u8])?,
-            Stored::Setting(Value::Number(n)) => {
+        match self {
+            Stored::Zone(text) => {
+                put(&[TAG_ZONE, text.len() as u8])?;
+                put(text.as_bytes())?;
+            }
+            &Stored::Setting(Value::Toggle(on)) => put(&[TAG_TOGGLE, on.into()])?,
+            &Stored::Setting(Value::Choice(i)) => put(&[TAG_CHOICE, i.min(255) as u8])?,
+            &Stored::Setting(Value::Number(n)) => {
                 put(&[TAG_NUMBER])?;
                 put(&n.to_le_bytes())?;
             }
-            Stored::Setting(Value::Time { hour, minute }) => put(&[TAG_TIME, hour, minute])?,
-            Stored::Setting(Value::Date { year, month, day }) => {
+            &Stored::Setting(Value::Time { hour, minute }) => put(&[TAG_TIME, hour, minute])?,
+            &Stored::Setting(Value::Date { year, month, day }) => {
                 put(&[TAG_DATE])?;
                 put(&(year as i16).to_le_bytes())?;
                 put(&[month, day])?;
             }
-            Stored::UnixMs(ms) => {
+            &Stored::UnixMs(ms) => {
                 put(&[TAG_UNIX_MS])?;
                 put(&ms.to_le_bytes())?;
             }
@@ -116,6 +130,11 @@ impl<'a> StoredValue<'a> for Stored {
                 let year = i16::from_le_bytes([b[0], b[1]]).into();
                 (Stored::Setting(Value::Date { year, month: b[2], day: b[3] }), 5)
             }
+            TAG_ZONE => {
+                let len = usize::from(take(1)?[0]);
+                let text = core::str::from_utf8(&rest[1..].get(..len).ok_or(BAD)?).map_err(|_| BAD)?;
+                (Stored::Zone(ZoneText::try_from(text).map_err(|_| BAD)?), 2 + len)
+            }
             TAG_UNIX_MS => {
                 let ms = i64::from_le_bytes(take(8)?.try_into().map_err(|_| BAD)?);
                 (Stored::UnixMs(ms), 9)
@@ -135,6 +154,8 @@ pub struct Saver {
     seen: Snapshot,
     changed_at_ms: u64,
     last_time_save_ms: Option<u64>,
+    /// The zone in flash (`None` until the first save after boot).
+    saved_zone: Option<ZoneText>,
 }
 
 impl Saver {
@@ -145,6 +166,7 @@ impl Saver {
             saved,
             changed_at_ms: 0,
             last_time_save_ms: None,
+            saved_zone: None,
         }
     }
 
@@ -175,6 +197,16 @@ impl Saver {
         let out = self.seen.iter().filter(|item| !self.saved.contains(item)).copied().collect();
         self.saved = self.seen.clone();
         out
+    }
+
+    /// Whether `zone` needs saving (it changed, or hasn't been saved since boot).
+    /// Zones change rarely and on purpose, so there is no waiting.
+    pub fn zone_due(&mut self, zone: &TimeZone) -> bool {
+        let due = self.saved_zone.as_deref() != Some(zone.text());
+        if due {
+            self.saved_zone = ZoneText::try_from(zone.text()).ok();
+        }
+        due
     }
 
     /// Whether to save the time now (every [`TIME_SAVE_EVERY_MS`]).
@@ -228,7 +260,7 @@ pub struct Loaded {
 pub struct Store<F: NorFlash> {
     map: Option<Map<F>>,
     range: Range<u32>,
-    buffer: [u8; 32],
+    buffer: [u8; 80],
 }
 
 impl<F: NorFlash> Store<F> {
@@ -238,7 +270,7 @@ impl<F: NorFlash> Store<F> {
         Self {
             map: Some(map),
             range,
-            buffer: [0; 32],
+            buffer: [0; 80],
         }
     }
 
@@ -286,6 +318,18 @@ impl<F: NorFlash> Store<F> {
                 }
                 // One bad entry: skip it, keep the default.
                 Err(_) => {}
+            }
+        }
+        match self.get(ZONE_KEY).await {
+            Ok(Some(Stored::Zone(text))) => {
+                if let Ok(zone) = TimeZone::parse(&text) {
+                    manager.clock_mut().set_zone(zone);
+                }
+            }
+            _ => {
+                if let Ok(Some(Stored::Setting(Value::Number(min)))) = self.get(OLD_UTC_KEY).await {
+                    manager.clock_mut().set_utc_offset_min(min.clamp(-12 * 60, 14 * 60));
+                }
             }
         }
         if let Ok(Some(Stored::UnixMs(saved))) = self.get(TIME_KEY).await {
@@ -370,9 +414,11 @@ pub(crate) mod tests {
             Stored::Setting(Value::Time { hour: 7, minute: 30 }),
             Stored::Setting(Value::Date { year: 2026, month: 11, day: 27 }),
             Stored::UnixMs(1_764_000_000_000),
+            Stored::Zone(ZoneText::try_from("CET-1CEST,M3.5.0,M10.5.0/3").unwrap()),
+            Stored::Zone(ZoneText::try_from("x".repeat(crate::zone::MAX_LEN).as_str()).unwrap()),
         ];
         for v in values {
-            let mut buf = [0u8; 16];
+            let mut buf = [0u8; 64];
             let n = v.serialize_into(&mut buf).unwrap();
             assert_eq!(Stored::deserialize_from(&buf[..n]).unwrap(), (v, n));
         }
@@ -444,7 +490,11 @@ pub(crate) mod tests {
                 let mut store = Store::new(flash, 0..16 * 4096);
                 assert!(saver.due(0, &m.snapshot()).is_empty(), "just changed: wait");
                 let changes = saver.due(SAVE_DELAY_MS, &m.snapshot());
-                assert_eq!(changes.len(), 6, "alarm on + time, timer, clock secs, UTC, brightness");
+                assert_eq!(changes.len(), 5, "alarm on + time, timer, clock secs, brightness");
+                m.clock_mut().set_zone(TimeZone::parse("CET-1CEST,M3.5.0,M10.5.0/3").unwrap());
+                assert!(saver.zone_due(m.clock().zone()));
+                let zone = ZoneText::try_from(m.clock().zone().text()).unwrap();
+                store.save(ZONE_KEY, Stored::Zone(zone)).await.unwrap();
                 for (key, value) in changes {
                     store.save(key, Stored::Setting(value)).await.unwrap();
                 }
@@ -459,9 +509,10 @@ pub(crate) mod tests {
             m.clock_mut().set(0, 1_000_000_000_000);
             let mut store = Store::new(flash, 0..16 * 4096);
             let loaded = store.load(&mut m, 0).await;
-            assert_eq!(loaded, Loaded { settings: 6, time: true, erased: false });
+            assert_eq!(loaded, Loaded { settings: 5, time: true, erased: false });
             assert_eq!(m.clock().unix_ms(0), Some(1_000_000_500_000), "saved time is later than the build");
-            assert_eq!(m.clock().utc_offset_min(), 60);
+            assert!(m.clock().zone().has_dst(), "the zone with its daylight-saving rule");
+            assert_eq!(m.clock().utc_offset_min(0), 120, "the saved time, 2001-09-09, is summer: UTC+2");
             let steps = f32::from(crate::levels::STEPS);
             assert_eq!(m.brightness(), (steps / 2.0 + 3.0) / steps);
             drop(m);
@@ -524,6 +575,28 @@ pub(crate) mod tests {
         saver.due(1000, &snap(&[(1, 5), (2, 0)]));
         assert_eq!(saver.flush(&snap(&[(1, 5), (2, 0)])), snap(&[(1, 5)]));
         assert!(saver.due(10_000, &snap(&[(1, 5), (2, 0)])).is_empty(), "not written twice");
+    }
+
+    #[test]
+    fn zone_saved_once_then_on_change() {
+        let mut saver = Saver::new(Snapshot::new());
+        let berlin = TimeZone::parse("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+        assert!(saver.zone_due(&berlin), "first time after boot");
+        assert!(!saver.zone_due(&berlin));
+        assert!(saver.zone_due(&TimeZone::fixed(60)));
+    }
+
+    #[test]
+    fn old_fixed_offset_still_loads() {
+        use crate::apps::alarm::Alarm;
+        block_on(async {
+            let mut store = Store::new(erased_flash(4), 0..4 * 4096);
+            store.save(OLD_UTC_KEY, Stored::Setting(Value::Number(120))).await.unwrap();
+            let (mut a, mut b) = (Alarm::new(), Alarm::new());
+            let mut m = Manager::new([&mut a, &mut b], 0);
+            store.load(&mut m, 0).await;
+            assert_eq!(m.clock().utc_offset_min(0), 120);
+        });
     }
 
     #[test]

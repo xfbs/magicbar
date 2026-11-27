@@ -10,7 +10,8 @@ use embassy_sync::channel::Channel;
 use magicbar_core::app::{Manager, SetError};
 use magicbar_core::settings::{Kind as CoreKind, Value as CoreValue};
 use magicbar_core::Rgb888;
-use magicbar_protocol::{Error, Info, Kind, Label, Name, Request, Response, SettingInfo, VERSION, Value};
+use magicbar_core::zone::TimeZone;
+use magicbar_protocol::{Error, Info, Kind, Label, Name, Request, Response, SettingInfo, VERSION, Value, Zone};
 
 /// Requests from the USB task, waiting for the main loop.
 pub static REQUESTS: Channel<CriticalSectionRawMutex, Request, 1> = Channel::new();
@@ -39,7 +40,8 @@ pub fn handle<const N: usize>(request: Request, manager: &mut Manager<'_, N>, no
                 firmware: Label::try_from(env!("CARGO_PKG_VERSION")).unwrap_or_default(),
                 uptime_ms: now_ms,
                 unix_ms: manager.clock().unix_ms(now_ms),
-                utc_offset_min: manager.clock().utc_offset_min(),
+                utc_offset_min: manager.clock().utc_offset_min(now_ms),
+                zone: Zone::try_from(manager.clock().zone().text()).unwrap_or_default(),
             }),
             After::Nothing,
         ),
@@ -61,15 +63,28 @@ pub fn handle<const N: usize>(request: Request, manager: &mut Manager<'_, N>, no
             };
             (response, After::Nothing)
         }
-        Request::SetTime { unix_ms, utc_offset_min } => {
+        Request::SetTime { unix_ms, zone } => {
+            let Ok(zone) = TimeZone::parse(&zone) else {
+                return (Response::Error(Error::InvalidZone), After::Nothing);
+            };
             let clock = manager.clock_mut();
             clock.set(now_ms, unix_ms);
-            clock.set_utc_offset_min(utc_offset_min);
+            clock.set_zone(zone);
             (Response::Done, After::SaveTime)
         }
         Request::Notify { text, color: [r, g, b] } => {
             manager.notify(&text, Rgb888::new(r, g, b));
             (Response::Done, After::Nothing)
+        }
+        Request::Log { from } => {
+            let mut data = [0u8; magicbar_protocol::LOG_CHUNK];
+            let chunk = crate::logbuf::read(from, &mut data);
+            let response = Response::Log {
+                start: chunk.start,
+                data: data[..chunk.len].iter().copied().collect(),
+                end: chunk.end,
+            };
+            (response, After::Nothing)
         }
         Request::Reboot => (Response::Done, After::Reboot),
         Request::Bootsel => (Response::Done, After::Bootsel),

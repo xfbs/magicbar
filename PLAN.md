@@ -189,7 +189,7 @@ CLI uses `nusb` (no drivers needed on macOS or Linux).
 | `magicbar settings [app] [label] [value]` | list all / one app / one setting / change it  |
 | `magicbar time` / `magicbar time sync`    | compare / set the device clock and time zone  |
 | `magicbar notify TEXT [--color c]`        | show a notification                           |
-| `magicbar logs`                           | follow the USB serial log                     |
+| `magicbar logs [--no-follow]`             | log since boot, then follow (survives replug) |
 | `magicbar reboot` / `bootsel`             | restart / restart into USB boot mode          |
 | `magicbar setup`, `wifi`, `pair`          | later (phase 3)                               |
 
@@ -248,13 +248,21 @@ Crates to evaluate: `snow` (Noise, needs `alloc`: fine with a small heap),
 
 ## Time zones
 
-The device needs local time for clock, alarm and calendar. Store a POSIX TZ
-string (e.g. `CET-1CEST,M3.5.0,M10.5.0/3`), which encodes DST rules in a few
-bytes. The CLI turns `Europe/Berlin` into that string.
+The device keeps its zone as a POSIX TZ string (`core::zone`), e.g. Berlin's
+`CET-1CEST,M3.5.0,M10.5.0/3`, which holds the daylight-saving rule in a few bytes.
+The device switches between summer and winter time by itself.
 
-For now `core::time::WallClock` has a fixed UTC offset, taken from the build
-machine. The firmware is built with the build time baked in, so after a reboot
-the clock is behind by however long the board was off.
+- **Where it comes from:** every system zone file (TZif v2+) ends with this
+  string. `magicbar time sync` reads it from `/etc/localtime` (or `--zone
+  Europe/London`, or a TZ string); the firmware build bakes in the build
+  machine's, so a fresh board is right before any sync
+- **Saved** as text under `SYS/ZONE`; an older fixed `SYS/UTC` offset still loads
+- **On the device:** `SYSTEM › UTC` shows the current offset. Changing it there
+  sets a fixed offset and drops the daylight-saving rule; `time sync` brings it
+  back
+- **Tested** against the system tz database (via Python's `zoneinfo`): Berlin,
+  New York, Sydney (summer across New Year), Kolkata (+5:30), Nuuk (odd names,
+  switch at "-1 o'clock")
 
 ## Phases
 
@@ -275,7 +283,7 @@ the clock is behind by however long the board was off.
 - [x] Placeholder apps: Status (demo slots), Life (ambient)
 - [x] Clock app: `HH:MM:SS`, date on C. Time from the build (board) or the
   Mac (simulator) until the CLI can set it
-- [ ] Time zones with daylight saving (POSIX TZ); fixed UTC offset for now
+- [x] Time zones with daylight saving (POSIX TZ strings, `magicbar time sync`)
 - [x] Timer app: C start/pause, D reset, hold D to edit the duration with A/B.
   Chimes in the background (first sound: synth notes from `core::sound`)
 - [x] Alarm app: `ON`, `TIME`, `DAYS`, `SNOOZE` in the menu; takes over screen
@@ -290,7 +298,8 @@ the clock is behind by however long the board was off.
 - [x] `protocol/` + USB config interface
 - [x] `cli/`: `info`, `settings`, `time [sync]`, `notify`, `logs`, `reboot`,
   `bootsel` (Wi-Fi in phase 3; flashing via picotool)
-- [ ] `magicbar logs` with history from boot (device keeps recent log in RAM)
+- [x] `magicbar logs` with history from boot: the device keeps the last 8 KiB of
+  log in RAM (`core::logring`); read over the protocol (v3), serial port still live
 
 ### 3. Network
 
@@ -345,3 +354,4 @@ the clock is behind by however long the board was off.
 - USB protocol: postcard + COBS framing, request/response only, CLI first
 - CLI: `magicbar settings [app] [label] [value]` doubles as list/get/set
 - No `magicbar flash` for now: picotool does it
+- Time zones are POSIX TZ strings, taken from the system's zone files (protocol v2)

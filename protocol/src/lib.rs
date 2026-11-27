@@ -16,7 +16,11 @@
 use serde::{Deserialize, Serialize};
 
 /// Protocol version. Bump on any change to the types below.
-pub const VERSION: u16 = 1;
+///
+/// - 1: first version
+/// - 2: time zones as POSIX TZ strings (`SetTime`, `Info`)
+/// - 3: `Log`
+pub const VERSION: u16 = 3;
 
 /// USB vendor ID the device uses (Raspberry Pi, as for pico-sdk devices).
 pub const USB_VID: u16 = 0x2e8a;
@@ -32,6 +36,8 @@ pub const INTERFACE_PROTOCOL: u8 = 1;
 pub const MAX_PACKET: u16 = 64;
 /// Longest encoded message, including COBS overhead and the final `0`.
 pub const MAX_MESSAGE: usize = 256;
+/// Most log bytes in one [`Response::Log`].
+pub const LOG_CHUNK: usize = 192;
 
 /// App names, e.g. `ALARM`.
 pub type Name = heapless::String<16>;
@@ -39,6 +45,8 @@ pub type Name = heapless::String<16>;
 pub type Label = heapless::String<10>;
 /// Notification text.
 pub type Text = heapless::String<128>;
+/// A POSIX TZ string, e.g. `CET-1CEST,M3.5.0,M10.5.0/3`.
+pub type Zone = heapless::String<48>;
 
 /// From the CLI to the device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,12 +64,12 @@ pub enum Request {
         /// The new value. Must fit the setting's kind.
         value: Value,
     },
-    /// Set the clock: it is `unix_ms` now, in a time zone `utc_offset_min` from UTC.
+    /// Set the clock: it is `unix_ms` now, in time zone `zone`.
     SetTime {
         /// Milliseconds since 1970, UTC.
         unix_ms: i64,
-        /// Local time minus UTC, in minutes.
-        utc_offset_min: i32,
+        /// POSIX TZ string, with the daylight-saving rule if the zone has one.
+        zone: Zone,
     },
     /// Show a notification.
     Notify {
@@ -69,6 +77,12 @@ pub enum Request {
         text: Text,
         /// Its colour, RGB.
         color: [u8; 3],
+    },
+    /// Log bytes from position `from` (bytes logged since boot), as many as fit.
+    /// Ask again from `start + data.len()` for more.
+    Log {
+        /// Position to read from. 0 for everything still kept.
+        from: u64,
     },
     /// Restart (saves pending settings first). Answered before restarting.
     Reboot,
@@ -83,6 +97,16 @@ pub enum Response {
     Info(Info),
     /// Answer to [`Request::Setting`]: `None` past the last one.
     Setting(Option<SettingInfo>),
+    /// Answer to [`Request::Log`].
+    Log {
+        /// Position of `data[0]`. Later than asked for if those bytes were already
+        /// overwritten (the device keeps only the most recent log).
+        start: u64,
+        /// The bytes: text, lines ending in `\n`. Empty if there's nothing new.
+        data: heapless::Vec<u8, LOG_CHUNK>,
+        /// Position after the newest byte. Smaller than `from` if the device restarted.
+        end: u64,
+    },
     /// The request was carried out.
     Done,
     /// It wasn't.
@@ -100,8 +124,10 @@ pub struct Info {
     pub uptime_ms: u64,
     /// The device's idea of the time, if it has one.
     pub unix_ms: Option<i64>,
-    /// Its time zone, local time minus UTC in minutes.
+    /// Its time zone's offset from UTC right now (local minus UTC), in minutes.
     pub utc_offset_min: i32,
+    /// Its time zone as a POSIX TZ string (empty for UTC).
+    pub zone: Zone,
 }
 
 /// One setting: where it lives, what it holds, and its value.
@@ -177,6 +203,8 @@ pub enum Error {
     UnknownSetting,
     /// The value doesn't fit the setting (wrong kind or out of range).
     InvalidValue,
+    /// The device couldn't make sense of the TZ string.
+    InvalidZone,
 }
 
 /// Encode `message` into `buf` (COBS, ending in `0`), returning the bytes to send.
@@ -213,7 +241,10 @@ mod tests {
             label: Label::try_from("TIME").unwrap(),
             value: Value::Time { hour: 0, minute: 0 }, // zeros in the data
         });
-        round_trip(Request::SetTime { unix_ms: 0, utc_offset_min: -330 });
+        round_trip(Request::SetTime {
+            unix_ms: 0,
+            zone: Zone::try_from("<-02>2<-01>,M3.5.0/-1,M10.5.0/0").unwrap(),
+        });
         round_trip(Request::Notify {
             text: Text::try_from("build failed").unwrap(),
             color: [255, 0, 0],
@@ -240,7 +271,17 @@ mod tests {
             uptime_ms: u64::MAX,
             unix_ms: Some(i64::MIN),
             utc_offset_min: i32::MIN,
+            zone: Zone::try_from("x".repeat(48).as_str()).unwrap(),
         }));
+        round_trip(Response::Log {
+            start: u64::MAX,
+            data: (0..LOG_CHUNK).map(|i| i as u8).collect(), // zeros included
+            end: u64::MAX,
+        });
+        round_trip(Request::SetTime {
+            unix_ms: i64::MIN,
+            zone: Zone::try_from("x".repeat(48).as_str()).unwrap(),
+        });
     }
 
     #[test]

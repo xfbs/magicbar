@@ -26,9 +26,24 @@ fn build_time() {
         .unwrap_or(0);
     println!("cargo:rustc-env=MAGICBAR_BUILD_UTC_OFFSET_MIN={offset_min}");
 
+    // The full rule, with daylight saving: the last line of the zone file.
+    let tz = fs::read("/etc/localtime").ok().and_then(|data| posix_tz_footer(&data)).unwrap_or_default();
+    println!("cargo:rustc-env=MAGICBAR_BUILD_TZ={tz}");
+
     // A path that never exists makes Cargo rerun this script on every build, so the
     // time is fresh each time (otherwise it only reruns when memory.x changes).
     println!("cargo:rerun-if-changed=always-rerun-for-build-time");
+}
+
+/// The POSIX TZ string at the end of a TZif (v2+) zone file: `…\nCET-1CEST,…\n`.
+fn posix_tz_footer(data: &[u8]) -> Option<String> {
+    if !data.starts_with(b"TZif") || data.get(4).is_none_or(|&v| v < b'2') {
+        return None;
+    }
+    let body = data.strip_suffix(b"\n")?;
+    let start = body.iter().rposition(|&b| b == b'\n')? + 1;
+    let tz = std::str::from_utf8(&body[start..]).ok()?;
+    (!tz.is_empty() && tz.is_ascii()).then(|| tz.to_string())
 }
 
 /// `+0100` → 60, `-0530` → -330.

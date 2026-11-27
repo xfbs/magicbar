@@ -15,4 +15,3 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 magicbar-protocol = { version = "0.1.0", path = "../protocol" }
 nusb = "0.2"
-serialport = "4"

@@ -62,6 +62,8 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
   preview shows while it loads and stays if it can't, and with reduced motion
 - [ ] The panel's sounds (the board's chimes) through the browser's audio, muted
   until clicked
+- [ ] The panel on phones: the button columns squeeze the panel; e.g. move them
+  under the frame (still left and right) below a certain width
 - [ ] Self-host the fonts (now from Google Fonts)
 - [ ] **Releases:** see below
 - [ ] **The server at api.magicbar.org** (AlmaLinux 9, x86_64): two channels,
@@ -135,7 +137,21 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
 - [ ] **Board:** a Calendar app with the next event and a countdown; its own
   reminders, so they work offline. Events in RAM first (see open questions)
 
-### 5. Web interface (4E)
+### 5. Weather
+
+- [ ] **Server:** fetches the forecast for each board's place every ~30 minutes
+  (e.g. Open-Meteo: free, no key) and sends it when it changes: now, the next
+  hours, today's high and low
+- [ ] **The place:** set from the CLI or web app (a town name, looked up on the
+  server, or coordinates), kept on the server, rounded (a town, not an address)
+- [ ] **Board:** a Weather app: the temperature, a small pixel icon (sun, clouds,
+  rain, snow, fog, thunder) that moves gently (drifting clouds, falling rain), and
+  a strip for the hours ahead. °C / °F setting. Offline it shows the last forecast
+  and how old it is
+- [ ] Maybe: the temperature on the clock's second screen (C), and a passing note
+  when rain is about to start ("RAIN IN 20 MIN")
+
+### 6. Web interface (4E)
 
 - [ ] **In Rust with Yew** (WebAssembly), served by the server, sharing the
   `protocol` types
@@ -155,7 +171,7 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
 - [ ] **Setup in the browser** over WebUSB, like `magicbar usb setup` (Wi-Fi,
   clock): a board can be set up without installing anything
 
-### 6. Updates over the network
+### 7. Updates over the network
 
 - [ ] **Find out first** how hard it is: the RP2350 boot ROM has A/B partitions
   with "try before you buy", or `embassy-boot`. Settings stay at 0x1F0000; the
@@ -213,6 +229,7 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
 |---|---|
 | Calendar | above |
 | Status | above |
+| Weather | above |
 | On air / busy | a big red light while in a call, from the CLI or server |
 | Ambient | more screensavers (lava lamp), dimming at night |
 | Notifications | a history to scroll back through? |
@@ -226,6 +243,8 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
 - **Web interface and limits:** the server's limits go by address. If the web
   interface sits behind a reverse proxy, they need the client's real address
 - **Web login details:** the login page flow, cookies across several boards
+- **Weather:** which provider (Open-Meteo, MET Norway, …), and their terms for a
+  public server
 - **Calendar:** events in flash too, so reminders survive a restart without
   network?
 - **Scripts sending notifications:** HTTP with a per-board token? Issued how?

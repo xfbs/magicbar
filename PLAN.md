@@ -65,7 +65,11 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
 - [ ] The panel on phones: the button columns squeeze the panel; e.g. move them
   under the frame (still left and right) below a certain width
 - [ ] Self-host the fonts (now from Google Fonts)
-- [ ] **Releases:** see below
+- [x] **Releases:** `release.yml`. A tag `v1.2.3` (matching the crates' version)
+  publishes a GitHub release: the CLI with flashing for Linux (x86_64, aarch64;
+  static musl), macOS (Apple Silicon, Intel) and Windows; the server for Linux;
+  the firmware as ELF and UF2 (`Image::to_uf2`, checked against picotool's);
+  SHA256SUMS. Run by hand, it builds without publishing
 - [ ] **The server at api.magicbar.org** (AlmaLinux 9, x86_64): two channels,
   stable (port 7700, each release) and nightly (port 7701, each push to `main`),
   each its own systemd service, data and key; CI deploys over SSH with its own key
@@ -91,9 +95,7 @@ Roughly in order, top to bottom. Tick items off here; finished work is described
     handler. Variants are numbered by position in postcard, so extensions in a
     fork could otherwise collide with ours
   - Payloads fit in a frame (1024 bytes)
-- [ ] **Releases:** a tag builds the CLI for Linux (musl, x86_64 and aarch64, runs
-  anywhere), macOS and Windows, plus the server for Linux (musl). Attached to a
-  GitHub release
+- [x] **Releases:** see above
 - [ ] **Windows and the board's USB interface:** check on a real Windows machine
   whether the CLI can open it as is. Likely not: Windows attaches no driver to a
   vendor-specific interface unless the firmware asks for WinUSB (Microsoft OS 2.0

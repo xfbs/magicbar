@@ -7,7 +7,11 @@ How it fits in: [architecture](architecture.md#requests-usb-and-the-server).
 
 ## Install
 
-Build it on the machine it will run on, or on one with the same OS and CPU:
+Download `magicbar-server` for Linux (x86_64 or aarch64) from the
+[latest release](https://github.com/xfbs/magicbar/releases/latest). It's a single
+static program: it runs on any Linux, with nothing to install beside it.
+
+Or build it, on the machine it will run on or one with the same OS and CPU:
 
 ```sh
 cargo build --release -p magicbar-server

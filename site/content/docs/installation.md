@@ -26,17 +26,32 @@ run magicbar yet*.
 ## Command line
 
 The `magicbar` command flashes and sets up boards over USB, and reaches them
-through a server. For now, build it from source (releases are coming):
+through a server. Download it for Linux, macOS or Windows from the
+[latest release](https://github.com/xfbs/magicbar/releases/latest), unpack it, and
+put `magicbar` somewhere on your `PATH`. Each release carries its matching
+firmware:
 
 ```
-$ rustup target add thumbv8m.main-none-eabihf
-$ cargo install --git https://github.com/xfbs/magicbar magicbar-cli --features flash
 $ magicbar usb flash
 $ magicbar usb setup
 ```
 
 `setup` joins Wi-Fi and sets the clock and time zone from your computer.
 `magicbar usb settings` lists every setting; `magicbar --help` the rest.
+
+To build it from source instead, with Rust installed:
+
+```
+$ rustup target add thumbv8m.main-none-eabihf
+$ cargo install --git https://github.com/xfbs/magicbar magicbar-cli --features flash
+```
+
+## Firmware files
+
+A release also has the firmware by itself. `magicbar-firmware-….uf2` is for the
+board's boot drive: hold **BOOTSEL** while plugging the board in, and drag the
+file onto the `RP2350` drive that appears. The `.elf` file is for
+[picotool](https://github.com/raspberrypi/picotool).
 
 ## Through a server
 

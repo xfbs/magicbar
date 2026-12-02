@@ -1,0 +1,175 @@
+# Releases: pushing a tag `v1.2.3` builds everything and publishes a GitHub release
+# with
+#
+# - the CLI (`magicbar`, with flashing: the matching firmware is built in) for Linux
+#   (x86_64 and aarch64, static), macOS (Apple Silicon and Intel) and Windows
+# - the server (`magicbar-server`) for Linux (x86_64 and aarch64, static)
+# - the firmware, as an ELF file (for picotool) and a UF2 file (for the boot drive)
+# - SHA256SUMS
+#
+# The tag must match the crates' version. Run by hand (Actions → Release → Run
+# workflow), it builds the same files without publishing: they're on the run's page.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Version
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' cli/Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            # The same version everywhere, and the tag says it.
+            for manifest in firmware/Cargo.toml server/Cargo.toml; do
+              other=$(sed -n 's/^version = "\(.*\)"/\1/p' "$manifest" | head -n 1)
+              if [ "$other" != "$crate" ]; then
+                echo "::error::$manifest is version $other, cli/Cargo.toml is $crate"
+                exit 1
+              fi
+            done
+            if [ "$GITHUB_REF_NAME" != "v$crate" ]; then
+              echo "::error::tag $GITHUB_REF_NAME, but the crates are version $crate (expected v$crate)"
+              exit 1
+            fi
+            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=v$crate-$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+  programs:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-musl, server: true, runs: true }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, server: true, runs: true }
+          - { name: macos-aarch64, os: macos-latest, target: aarch64-apple-darwin, runs: true }
+          - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
+          - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc, runs: true }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          # The CLI's `flash` feature builds the firmware in.
+          targets: ${{ matrix.target }}, thumbv8m.main-none-eabihf
+      - name: musl
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          workspaces: |
+            . -> target
+            firmware -> target
+      - name: CLI
+        run: cargo build --release --locked --target "$TARGET" -p magicbar-cli --features flash
+      - name: Server
+        if: matrix.server
+        run: cargo build --release --locked --target "$TARGET" -p magicbar-server
+      - name: Try it
+        if: matrix.runs
+        run: target/$TARGET/release/magicbar --version
+      - name: Package
+        run: |
+          mkdir dist
+          package() { # NAME PROGRAM: NAME.tar.gz (or .zip on Windows) with the program and the licence
+            mkdir "$1"
+            cp LICENSE.md THIRD_PARTY.md "$1/"
+            if [ "$RUNNER_OS" = Windows ]; then
+              cp "target/$TARGET/release/$2.exe" "$1/"
+              7z a "dist/$1.zip" "$1" > /dev/null
+            else
+              cp "target/$TARGET/release/$2" "$1/"
+              tar czf "dist/$1.tar.gz" "$1"
+            fi
+          }
+          package "magicbar-$VERSION-${{ matrix.name }}" magicbar
+          if [ "${{ matrix.server }}" = true ]; then
+            package "magicbar-server-$VERSION-${{ matrix.name }}" magicbar-server
+          fi
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programs-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  firmware:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv8m.main-none-eabihf
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            firmware -> target
+      - name: Build
+        working-directory: firmware
+        run: cargo build --release --locked
+      - name: ELF and UF2
+        run: |
+          mkdir dist
+          elf=firmware/target/thumbv8m.main-none-eabihf/release/magicbar-firmware
+          cp "$elf" "dist/magicbar-firmware-$VERSION.elf"
+          cargo run --release --locked -p magicbar-flash --example uf2 -- "$elf" "dist/magicbar-firmware-$VERSION.uf2"
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [version, programs, firmware]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          # A tag like v1.2.3-rc1 is a pre-release.
+          case "$VERSION" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$VERSION" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "magicbar $VERSION" --generate-notes --verify-tag $pre

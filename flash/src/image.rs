@@ -35,6 +35,40 @@ impl Image {
         Some(Self { base: u32::from_le_bytes(*base), bytes: bytes.to_vec() })
     }
 
+    /// As a UF2 file, to drag onto the board's boot drive (hold BOOTSEL while
+    /// plugging in): one 512-byte block per page, as `picotool uf2 convert` makes.
+    pub fn to_uf2(&self) -> Vec<u8> {
+        /// UF2's magic numbers, and "the family ID is present".
+        const MAGIC: [u32; 2] = [0x0A32_4655, 0x9E5D_5157];
+        const MAGIC_END: u32 = 0x0AB1_6F30;
+        const FLAG_FAMILY: u32 = 0x2000;
+        /// RP2350, Arm, secure: what the boot ROM takes for this board.
+        const FAMILY_RP2350_ARM_S: u32 = 0xE48B_FF59;
+
+        let pages = self.bytes.len().div_ceil(PAGE);
+        let mut out = Vec::with_capacity(pages * 512);
+        for (i, page) in self.bytes.chunks(PAGE).enumerate() {
+            let header = [
+                MAGIC[0],
+                MAGIC[1],
+                FLAG_FAMILY,
+                self.base + (i * PAGE) as u32,
+                PAGE as u32,
+                i as u32,
+                pages as u32,
+                FAMILY_RP2350_ARM_S,
+            ];
+            for word in header {
+                out.extend_from_slice(&word.to_le_bytes());
+            }
+            out.extend_from_slice(page);
+            out.resize(out.len() + PAGE - page.len(), 0xFF); // a short last page
+            out.resize(out.len() + 476 - PAGE, 0); // the rest of the block's data area
+            out.extend_from_slice(&MAGIC_END.to_le_bytes());
+        }
+        out
+    }
+
     /// Padded with `0xFF` (erased flash) to whole pages, so it's written and read
     /// back exactly as it is.
     pub fn pad_to_pages(&mut self) {
@@ -140,6 +174,24 @@ mod tests {
         assert!(image.bytes[2 * PAGE + 3..].iter().all(|&b| b == 0xFF));
         assert_eq!(Image::from_embedded(&image.to_embedded()), Some(image));
         assert_eq!(Image::from_embedded(&[1, 2]), None);
+    }
+
+    #[test]
+    fn uf2_is_one_block_per_page() {
+        let image = Image { base: FLASH_START, bytes: vec![7; PAGE + 3] };
+        let uf2 = image.to_uf2();
+        assert_eq!(uf2.len(), 2 * 512);
+        let word = |block: usize, i: usize| {
+            u32::from_le_bytes(uf2[block * 512 + 4 * i..][..4].try_into().unwrap())
+        };
+        // Second block: its address, size, number, count, family; data; end magic.
+        assert_eq!(
+            [word(1, 3), word(1, 4), word(1, 5), word(1, 6), word(1, 7)],
+            [FLASH_START + PAGE as u32, PAGE as u32, 1, 2, 0xE48B_FF59]
+        );
+        assert_eq!(&uf2[512 + 32..512 + 35], [7, 7, 7]);
+        assert_eq!(uf2[512 + 35], 0xFF, "a short last page is filled as erased");
+        assert_eq!(word(1, 127), 0x0AB1_6F30);
     }
 
     #[test]

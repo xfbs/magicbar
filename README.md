@@ -21,14 +21,23 @@ Docs: [how it works](docs/architecture.md), [running a server](docs/server.md),
 
 ## Getting started
 
-You need a Galactic Unicorn with a Pico 2 W, a USB cable, Rust (stable) and
-[`just`](https://github.com/casey/just).
+You need a Galactic Unicorn with a Pico 2 W and a USB cable.
+
+The quickest way is the web installer at [magicbar.org/app](https://magicbar.org/app/)
+(Chrome or Edge). Or download `magicbar` for Linux, macOS or Windows from the
+[latest release](https://github.com/xfbs/magicbar/releases/latest); each carries
+its matching firmware:
+
+```sh
+magicbar usb flash                        # writes the firmware to the board
+magicbar usb setup                        # Wi-Fi and clock, guided
+```
+
+From source, with Rust (stable) and [`just`](https://github.com/casey/just):
 
 ```sh
 rustup target add thumbv8m.main-none-eabihf
 just cli                                  # installs `magicbar`, the firmware built in
-magicbar usb flash                        # writes that firmware to the board
-magicbar usb setup                        # Wi-Fi and clock, guided
 ```
 
 A board already running this firmware restarts into its USB boot mode by itself

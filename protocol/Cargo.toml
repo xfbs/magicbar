@@ -11,13 +11,19 @@ description = "Messages between the magicbar CLI and the device, over USB"
 host = ["rand_core/getrandom"]
 
 [dependencies]
-clatter = { version = "2.3", default-features = false, features = ["use-25519", "use-chacha20poly1305", "use-blake2"] }
-heapless = { version = "0.9", features = ["serde"] }
+clatter = { workspace = true, features = ["use-chacha20poly1305", "use-blake2"] }
+heapless = { workspace = true, features = ["serde"] }
 postcard = { version = "1", default-features = false }
-rand_core = "0.6"
-serde = { version = "1", default-features = false, features = ["derive"] }
+rand_core.workspace = true
+serde.workspace = true
+x25519-dalek.workspace = true
 
 [dev-dependencies]
 postcard = { version = "1", features = ["alloc"] }
-rand_core = { version = "0.6", features = ["getrandom"] }
-snow = "0.10"
+rand_core = { workspace = true, features = ["getrandom"] }
+# The reference Noise implementation, to check ours against (tests/reference.rs).
+# Only its protocol logic: its built-in primitives need an older curve25519-dalek,
+# so the test gives it the ones we use.
+snow = { version = "0.10", default-features = false, features = ["std"] }
+blake2.workspace = true
+chacha20poly1305 = "0.10"

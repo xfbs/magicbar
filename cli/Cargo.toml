@@ -21,26 +21,26 @@ magicbar-flash = { path = "../flash" }
 
 [dependencies]
 magicbar-flash = { path = "../flash", features = ["picoboot"], optional = true }
-anyhow = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-clap = { version = "4", features = ["derive"] }
+anyhow.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+clap.workspace = true
 gethostname = "1"
-getrandom = "0.3"
-heapless = "0.9"
+getrandom.workspace = true
+heapless.workspace = true
 magicbar-protocol = { version = "0.1.0", path = "../protocol", features = ["host"] }
 nusb = "0.2"
-picoboot = { version = "0.4", optional = true }
+picoboot = { workspace = true, optional = true }
 # `smol`: nusb runs its blocking calls on a small thread pool, under any executor
 # (pollster here), instead of needing a Tokio runtime.
 picoboot-nusb = { version = "0.1", default-features = false, features = ["smol"], optional = true }
 pollster = { version = "1", optional = true }
-rand_core = "0.6"
+rand_core.workspace = true
 rpassword = "7"
-serde = { version = "1", features = ["derive"] }
+serde = { workspace = true, default-features = true }
 toml = "0.9"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { workspace = true, default-features = true }
 
 [dev-dependencies]
 magicbar-server = { path = "../server", features = ["testing"] }
-tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros"] }
+tempfile.workspace = true
+tokio.workspace = true

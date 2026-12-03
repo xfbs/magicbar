@@ -126,8 +126,11 @@ runs out of time is dropped, not carried out late.
 [`protocol::link`](../protocol/src/link.rs): **Noise `IK`**
 (`Noise_IK_25519_ChaChaPoly_BLAKE2s`), using
 [`clatter`](https://crates.io/crates/clatter), which needs no heap, so the board
-and the computers share one implementation. A test checks it against
-[`snow`](https://crates.io/crates/snow), the long-established Rust
+and the computers share one implementation. X25519 is ours to supply
+([`protocol/src/dh.rs`](../protocol/src/dh.rs), on `x25519-dalek`), so the curve
+code is one current version everywhere. A test
+([`protocol/tests/reference.rs`](../protocol/tests/reference.rs)) checks the link
+against [`snow`](https://crates.io/crates/snow), the long-established Rust
 implementation.
 
 - **Handshake:** the board or CLI starts. It knows the server's public key and

@@ -8,3 +8,22 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 license = "MIT"
+
+# Versions of the crates that more than one member uses, in one place. Members
+# write `name.workspace = true` and add the features they need. Those built for
+# the board too (core, protocol) need crates without their default features, so
+# these are declared that way, and members that want the defaults say so.
+[workspace.dependencies]
+anyhow = "1"
+blake2 = "0.10"
+chrono = { version = "0.4", default-features = false }
+clap = { version = "4", features = ["derive"] }
+clatter = { version = "2.3", default-features = false }
+getrandom = "0.3"
+heapless = "0.9"
+picoboot = "0.4"
+rand_core = "0.6"
+serde = { version = "1", default-features = false, features = ["derive"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros"] }
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }

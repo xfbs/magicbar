@@ -20,7 +20,6 @@
 
 use clatter::bytearray::SensitiveByteArray;
 use clatter::crypto::cipher::ChaChaPoly;
-use clatter::crypto::dh::X25519;
 use clatter::crypto::hash::Blake2s;
 use clatter::handshakepattern::noise_ik;
 use clatter::traits::{Handshaker, Rng};
@@ -28,6 +27,7 @@ use clatter::transportstate::TransportState;
 use clatter::{KeyPair, NqHandshakeCore};
 use serde::{Deserialize, Serialize};
 
+use crate::dh::X25519;
 use crate::{Name, Request, Response};
 
 /// The full Noise protocol name, for other implementations (e.g. `snow`).
@@ -412,7 +412,6 @@ pub enum Refusal {
 #[cfg(test)]
 mod tests {
     extern crate std;
-    use std::{vec, vec::Vec};
 
     use super::*;
     use crate::VERSION;
@@ -504,68 +503,5 @@ mod tests {
     fn frames() {
         assert_eq!(frame_len(frame_header(300)), Ok(300));
         assert_eq!(frame_len(frame_header(MAX_FRAME + 1)), Err(LinkError::TooLarge));
-    }
-
-    /// `clatter` (ours) as the client, `snow` (the reference) as the server.
-    #[test]
-    fn clatter_client_snow_server() {
-        let (device_secret, _) = key(1);
-        let (server_secret, server_public) = key(2);
-        let mut client = initiator::<OsRng>(&device_secret, &server_public).unwrap();
-        let mut server = snow::Builder::new(NOISE.parse().unwrap())
-            .local_private_key(&server_secret)
-            .unwrap()
-            .prologue(PROLOGUE)
-            .unwrap()
-            .build_responder()
-            .unwrap();
-
-        let (mut a, mut b) = (vec![0u8; MAX_FRAME], vec![0u8; MAX_FRAME]);
-        let n = write_handshake(&mut client, &hello(), &mut a).unwrap();
-        let p = server.read_message(&a[..n], &mut b).unwrap();
-        assert_eq!(postcard::from_bytes::<Hello>(&b[..p]).unwrap(), hello());
-        let payload = postcard::to_allocvec(&Welcome { protocol: VERSION }).unwrap();
-        let n = server.write_message(&payload, &mut a).unwrap();
-        read_handshake::<_, Welcome>(&mut client, &a[..n]).unwrap();
-
-        let (mut client, _) = finish(client).unwrap();
-        let mut server = server.into_transport_mode().unwrap();
-        let n = seal(&mut client, &FromDevice::Pong, &mut a).unwrap();
-        let p = server.read_message(&a[..n], &mut b).unwrap();
-        assert_eq!(postcard::from_bytes::<FromDevice>(&b[..p]).unwrap(), FromDevice::Pong);
-        let reply = postcard::to_allocvec(&ToDevice::Ping).unwrap();
-        let n = server.write_message(&reply, &mut a).unwrap();
-        assert_eq!(open::<ToDevice>(&mut client, &a[..n]).unwrap(), ToDevice::Ping);
-    }
-
-    /// `snow` as the client, `clatter` (ours) as the server.
-    #[test]
-    fn snow_client_clatter_server() {
-        let (device_secret, device_public) = key(1);
-        let (server_secret, server_public) = key(2);
-        let mut client = snow::Builder::new(NOISE.parse().unwrap())
-            .local_private_key(&device_secret)
-            .unwrap()
-            .remote_public_key(&server_public)
-            .unwrap()
-            .prologue(PROLOGUE)
-            .unwrap()
-            .build_initiator()
-            .unwrap();
-        let mut server = responder::<OsRng>(&server_secret).unwrap();
-
-        let (mut a, mut b): (Vec<u8>, Vec<u8>) = (vec![0u8; MAX_FRAME], vec![0u8; MAX_FRAME]);
-        let payload = postcard::to_allocvec(&hello()).unwrap();
-        let n = client.write_message(&payload, &mut a).unwrap();
-        assert_eq!(read_handshake::<_, Hello>(&mut server, &a[..n]).unwrap(), hello());
-        let n = write_handshake(&mut server, &Welcome { protocol: VERSION }, &mut a).unwrap();
-        client.read_message(&a[..n], &mut b).unwrap();
-
-        let (mut server, seen) = finish(server).unwrap();
-        assert_eq!(seen, device_public);
-        let mut client = client.into_transport_mode().unwrap();
-        let msg = postcard::to_allocvec(&FromDevice::Pong).unwrap();
-        let n = client.write_message(&msg, &mut a).unwrap();
-        assert_eq!(open::<FromDevice>(&mut server, &a[..n]).unwrap(), FromDevice::Pong);
     }
 }

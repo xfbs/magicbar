@@ -61,3 +61,6 @@ can replace an earlier one. How things work today is in
 - Flashing: the CLI (embedded firmware) and later the web interface over WebUSB,
   through the `picoboot` crate (not our own)
 - Web interface in Rust with Yew; server on SQLite (`rusqlite`, bundled)
+- X25519 for the handshake is our own thin layer on `x25519-dalek` 3, not
+  `clatter`'s built-in one, which is tied to an older version with a security
+  advisory. `snow`, in the tests, gets its primitives from us for the same reason

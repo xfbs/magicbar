@@ -9,9 +9,9 @@ description = "Everything above the hardware: drawing, input, apps. no_std, shar
 [dependencies]
 embedded-graphics = "0.8"
 embedded-storage-async = "0.4"
-heapless = "0.9"
+heapless.workspace = true
 sequential-storage = "8.0.2"
-x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
+x25519-dalek.workspace = true
 
 [dev-dependencies]
 embassy-futures = "0.1"

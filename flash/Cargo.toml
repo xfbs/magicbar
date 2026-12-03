@@ -11,4 +11,4 @@ description = "Flashing a magicbar: the firmware image, building it into a progr
 picoboot = ["dep:picoboot"]
 
 [dependencies]
-picoboot = { version = "0.4", optional = true }
+picoboot = { workspace = true, optional = true }

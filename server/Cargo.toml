@@ -7,18 +7,18 @@ license.workspace = true
 description = "The magicbar server: device connections, logins, forwarding"
 
 [dependencies]
-anyhow = "1"
-clap = { version = "4", features = ["derive"] }
-getrandom = "0.3"
-heapless = "0.9"
+anyhow.workspace = true
+clap.workspace = true
+getrandom.workspace = true
+heapless.workspace = true
 magicbar-protocol = { version = "0.1.0", path = "../protocol", features = ["host"] }
-rand_core = "0.6"
-serde = { version = "1", features = ["derive"] }
+rand_core.workspace = true
+serde = { workspace = true, default-features = true }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
-x25519-dalek = { version = "2", features = ["static_secrets"] }
-tempfile = { version = "3", optional = true }
-blake2 = "0.10"
+tokio = { workspace = true, features = ["io-util", "sync", "signal"] }
+x25519-dalek = { workspace = true, default-features = true }
+tempfile = { workspace = true, optional = true }
+blake2.workspace = true
 
 [features]
 # Helpers for tests: a server on a random port, link clients, a fake device.
@@ -26,4 +26,4 @@ testing = ["dep:tempfile"]
 
 [dev-dependencies]
 magicbar-server = { path = ".", features = ["testing"] }
-tempfile = "3"
+tempfile.workspace = true

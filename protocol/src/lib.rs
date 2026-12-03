@@ -15,6 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
+mod dh;
 pub mod link;
 
 /// Protocol version. Bump on any change to the types below.

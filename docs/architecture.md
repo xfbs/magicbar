@@ -1,7 +1,8 @@
 # How magicbar works
 
-What's built, and why it's built that way. For what's next, see
-[`PLAN.md`](../PLAN.md); for running a server, [`server.md`](server.md).
+What's built, and why it's built that way. For what's next, see the
+[roadmap](../README.md#roadmap); for the decisions behind it,
+[`decisions.md`](decisions.md); for running a server, [`server.md`](server.md).
 
 ```
   ┌──────────┐  USB: always works, no login                ┌─────────────────────┐
@@ -18,6 +19,7 @@ What's built, and why it's built that way. For what's next, see
 
 ## Contents
 
+- [Principles](#principles)
 - [Crates](#crates)
 - [Apps and input](#apps-and-input)
 - [Requests: USB and the server](#requests-usb-and-the-server)
@@ -29,6 +31,22 @@ What's built, and why it's built that way. For what's next, see
 - [Storage](#storage)
 - [Time](#time)
 - [Versions](#versions)
+
+## Principles
+
+- **Apps run on the board.** The server provides data, never pixels. Clock,
+  alarm and timer keep working without Wi-Fi or server
+- **Configurable on the board.** Settings can be changed with the buttons; the
+  CLI is a convenience, not a requirement
+- **No accounts.** Boards and CLIs are identified by keys. Logging in to a board
+  takes its code *and* a press on the board
+- **The server is trusted** with full access to its boards; changing a board's
+  server takes USB. Self-host if you'd rather not trust ours
+- **Buttons mean the same everywhere:** A next / +, B previous / −, C OK / the
+  app's action, D back. Holding D opens the menu from anywhere
+- **Develop on the host.** Apps, drawing and protocol logic are `no_std` crates
+  that also run in the simulator and in host tests. The firmware only adds
+  hardware
 
 ## Crates
 

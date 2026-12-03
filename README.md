@@ -1,14 +1,15 @@
 # magicbar
 
-Firmware for the [Pimoroni Galactic Unicorn](https://shop.pimoroni.com/products/space-unicorns?variant=40842033561683)
+Firmware for the [Pimoroni Galactic
+Unicorn](https://shop.pimoroni.com/products/space-unicorns?variant=40842033561683)
 (the **Pico 2 W** / RP2350 version), in Rust with Embassy, plus a `magicbar`
 command and an optional server.
 
-The 53×11 LED matrix becomes a small desk display with built-in apps: **clock**,
-**alarm**, **timer**, **pomodoro**, **status**, **network**, and a Game of Life
-screensaver. Everything works offline, from the buttons on the board or over USB.
-With a server, you can reach the board from anywhere: change settings, send
-notifications, read its log.
+The 53×11 LED matrix becomes a small desk display with built-in apps:
+**clock**, **alarm**, **timer**, **pomodoro**, **status**, **network**, and a
+Game of Life screensaver. Everything works offline, from the buttons on the
+board or over USB.  With a server, you can reach the board from anywhere:
+change settings, send notifications, read its log.
 
 - **Offline first.** Clock, alarm and timer never need the network. Wi-Fi and the
   server are extras
@@ -17,7 +18,7 @@ notifications, read its log.
 - **One protocol.** The same requests work over USB and through the server
 
 Docs: [how it works](docs/architecture.md), [running a server](docs/server.md),
-[what's next](PLAN.md).
+[decisions](docs/decisions.md), [what's next](#roadmap).
 
 ## Getting started
 
@@ -148,6 +149,25 @@ fake Wi-Fi state. Escape quits.
 
 Without a debug probe, the log is the main tool: `magicbar usb logs`, or live on
 the USB serial port (`screen /dev/cu.usbmodem* 115200`, quit with `Ctrl-A K`).
+
+## Roadmap
+
+Roughly in order:
+
+1. **Online:** the server at api.magicbar.org, with a stable and a nightly
+   channel deployed by CI. Before that is announced: firmware, CLI and server can
+   be updated one at a time, and extensions get their own message channel
+2. **CI on the display:** notifications over HTTP with per-board tokens, and a
+   Status app with real pipeline data. The server moves to SQLite first
+3. **Calendar:** the server fetches iCal links, the board shows the next event
+   and reminds by itself, offline too
+4. **Weather:** the forecast for the board's place, in a Weather app
+5. **Web interface:** logging in to a board and controlling it in the browser,
+   and setup over WebUSB
+6. **Updates over the network,** if it turns out to be feasible
+
+App ideas for later: on air / busy light, more screensavers, a notification
+history, locked mode, auto brightness.
 
 ## Licence
 
